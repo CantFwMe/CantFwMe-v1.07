@@ -301,7 +301,7 @@ def("Info", "currency", "currency 10 usd to eur", async a => { const m = a.toLow
 const talk = [
   [/^(hi|hello|hey|yo|sup)\b/, () => pick(["Hey" + (mem.name ? " " + mem.name : "") + "! Press F to scan the screen.", "Hello! Ask me anything."])],
   [/^how are you/, () => mem.rage ? "FURIOUSLY ready." : "Running at full power."],
-  [/^(who are you|what('s| is) your name)/, () => "I'm Khi's Utility's. Press F and I'll read your screen."],
+  [/^(who are you|what('s| is) your name)/, () => "I'm CantFwMe. Press F and I'll read your screen."],
   [/^(thanks|thank you|thx)/, () => "Anytime."],
   [/what time is it|^(what('s| is) )?the time$/, () => "It's " + new Date().toLocaleTimeString()],
   [/what('s| is) (today'?s? |the )?date|what day is it/, () => "Today is " + new Date().toLocaleDateString(undefined, { dateStyle: "full" })]];
@@ -322,6 +322,35 @@ async function lookup(topic) {
   const ans = await (mem.rage ? Promise.any([lookupDDG(topic), lookupWiki(topic)]) : lookupDDG(topic).catch(() => lookupWiki(topic)));
   const keys = Object.keys(mem.cache); if (keys.length > 200) delete mem.cache[keys[0]];
   mem.cache[topic] = ans; save(); return ans;
+}
+const STOP = new Set("a an the is are was were be been did does do of in on at to for from by with and or what when where who whom which why how that this these those it its as into about tell me give can could would should will have has had name".split(" "));
+const stem = w => w.length > 5 ? w.slice(0, 5) : w;
+async function answerQ(q) {
+  const key = "qa:" + q.toLowerCase(); if (mem.cache[key]) return mem.cache[key];
+  const low = q.toLowerCase(), kw = low.replace(/[^a-z0-9' -]/g, " ").split(/\s+/).filter(w => w && !STOP.has(w));
+  if (!kw.length) throw 0;
+  const type = /\bwhen\b|what (year|date|day)|which year/.test(low) ? "when" : /^who\b/.test(low) ? "who" : /\bhow (many|much|long|far|tall|old|big|fast)\b/.test(low) ? "num" : "any";
+  const ddg = async () => { const d = await getJSON("https://api.duckduckgo.com/?q=" + encodeURIComponent(q) + "&format=json&no_html=1&skip_disambig=1&origin=*"); if (!d.Answer) throw 0; return "💬 " + d.Answer; };
+  const wiki = async () => {
+    const hits = (await getJSON(`https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(kw.join(" "))}&format=json&origin=*&srlimit=2`)).query.search;
+    if (!hits.length) throw 0;
+    const pages = await Promise.all(hits.map(async x => { const d = await getJSON(`https://en.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1&exchars=14000&titles=${encodeURIComponent(x.title)}&format=json&origin=*`); return { title: x.title, text: Object.values(d.query.pages)[0].extract || "" }; }));
+    const cands = [];
+    pages.forEach((pg, pi) => pg.text.split(/\n+/).filter(l => l && !/^=+ /.test(l)).forEach((para, li) => para.split(/(?<=[.!?])\s+(?=[A-Z0-9"“(])/).forEach(sn => {
+      sn = sn.trim(); if (sn.length < 25 || sn.length > 380) return;
+      const sl = sn.toLowerCase(); let sc = 0; kw.forEach(w => { if (sl.includes(stem(w))) sc += w.length > 4 ? 2 : 1; });
+      if (type === "when" && /\b(1\d{3}|20\d{2}|\d{1,2}(st|nd|rd|th) century|ancient|BC|AD)\b/.test(sn)) sc += 4;
+      if (type === "num" && /\d/.test(sn)) sc += 2;
+      if (type === "who" && /[A-Z][a-z]+ [A-Z][a-z]+/.test(sn)) sc += 2;
+      if (pi === 0) sc += 1; sc -= li * .002;
+      cands.push({ sn, sc, title: pg.title });
+    })));
+    cands.sort((a, b) => b.sc - a.sc); const top = cands[0]; if (!top || top.sc < 4) throw 0;
+    return "💡 " + cands.filter(c => c.title === top.title && c.sc >= top.sc - 1.5).slice(0, 2).map(c => c.sn).join(" ") + `\n(Wikipedia: ${top.title})`;
+  };
+  const ans = await (mem.rage ? Promise.any([ddg(), wiki()]) : ddg().catch(wiki));
+  const keys = Object.keys(mem.cache); if (keys.length > 200) delete mem.cache[keys[0]];
+  mem.cache[key] = ans; save(); return ans;
 }
 async function reply(input) {
   const raw = input.trim(), q = raw.toLowerCase().replace(/[?!.]+$/, "").trim(); let m;
@@ -347,6 +376,7 @@ async function reply(input) {
   }
   if ((m = q.match(/^what does (\w+) mean/))) return C.define.run(m[1]);
   if ((m = q.match(/weather (?:in|for|at) (.+)/))) return C.weather.run(m[1]);
+  if (isQ(raw) && !/^(who|what) (is|are|was|were) (a |an |the )?[\w'. -]{1,40}$/.test(q)) { try { return await answerQ(raw); } catch {} }
   const topic = q.replace(/^(who|what|where|when|why|how)\s+(is|are|was|were|did|does|do)\s+(a |an |the )?/, "").replace(/^(tell me about|explain|search|look up|wiki)\s+/, "");
   try { return await lookup(topic); } catch { return `Couldn't find that. Teach me: remember that ${topic} is ...`; }
 }
@@ -364,25 +394,66 @@ function readDOM(scope = document.body, vp = true) {
   while (w.nextNode()) { const n = w.currentNode, b = n.parentElement.closest("p,li,h1,h2,h3,h4,h5,h6,td,th,label,div,section,article") || scope; blocks.set(b, (blocks.get(b) || "") + " " + n.nodeValue); }
   return [...blocks.values()].map(s => s.replace(/\s+/g, " ").trim()).filter(Boolean);
 }
-async function analyze(lines) {
-  const out = [], seen = new Set(), cap = mem.rage ? 20 : 8;
+const mergeLines = ls => { const o = []; let cur = ""; for (const l of ls) { cur += (cur ? " " : "") + l; if (/[?.!:]$/.test(l) || cur.length > 300) { o.push(cur); cur = ""; } } if (cur) o.push(cur); return o; };
+const isQ = t => /\?$/.test(t) || /^(who|what|where|when|why|how|which|define|convert|name|explain)\b/i.test(t);
+async function analyze(lines, only) {
+  const items = [], seen = new Set(), cap = mem.rage ? 20 : 8;
   for (const line of lines) {
-    if (line.length < 4 || line.length > 500) continue;
+    if (line.length < 4 || line.length > 700) continue;
     for (const s of line.split(/(?<=[?.!])\s+/)) {
-      if (out.length >= cap) return out;
+      if (items.length >= cap) break;
       const t = s.trim(); if (t.length < 4 || seen.has(t)) continue; seen.add(t);
+      if (only) { if (only.has(t)) continue; only.add(t); }
       const mm = t.match(/\(?\d[\d.,]*\)?(?:\s*[-+*/×÷^x%]\s*\(?\d[\d.,]*\)?)+/);
-      if (mm && !/\d+-\d+-\d+/.test(mm[0])) { const r = calc(mm[0].replace(/,/g, "")); if (r !== null) { out.push(`🧮 ${mm[0].trim()} = ${r}`); continue; } }
-      if (/\?$/.test(t) || /^(who|what|where|when|why|how|define|convert)\b/i.test(t)) out.push(`❓ ${t}\n💡 ${await reply(t)}`);
+      if (mm && !/\d+-\d+-\d+/.test(mm[0])) { const r = calc(mm[0].replace(/,/g, "")); if (r !== null) { items.push([`🧮 ${mm[0].trim()} = ${r}`]); continue; } }
+      if (isQ(t)) items.push(t);
     }
   }
-  return out;
+  return Promise.all(items.map(async it => typeof it === "string" ? `❓ ${it}\n💡 ${await reply(it)}` : it[0]));
 }
 async function capture() {
   const st = await navigator.mediaDevices.getDisplayMedia({ video: true, preferCurrentTab: true });
-  const v = document.createElement("video"); v.srcObject = st; v.muted = true; await v.play(); await sleep(450);
+  const v = document.createElement("video"); v.srcObject = st; v.muted = true; await v.play();
+  const vis = root.style.visibility; root.style.visibility = "hidden"; await sleep(450);
   const c = document.createElement("canvas"); c.width = v.videoWidth; c.height = v.videoHeight; c.getContext("2d").drawImage(v, 0, 0);
-  st.getTracks().forEach(t => t.stop()); return c;
+  root.style.visibility = vis; st.getTracks().forEach(t => t.stop()); return c;
+}
+async function frameCanvas() {
+  const v = share.v, vis = root.style.visibility; root.style.visibility = "hidden"; await sleep(160);
+  const sc = Math.min(1, 2600 / (v.videoWidth || 1)), c = document.createElement("canvas"); c.width = Math.round(v.videoWidth * sc); c.height = Math.round(v.videoHeight * sc);
+  c.getContext("2d").drawImage(v, 0, 0, c.width, c.height); root.style.visibility = vis; return c;
+}
+let ocrW = null;
+async function ocrRead(c) {
+  if (!window.Tesseract) await new Promise((ok, no) => { const s = document.createElement("script"); s.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"; s.onload = ok; s.onerror = no; document.head.append(s); });
+  if (!ocrW) ocrW = await Tesseract.createWorker("eng");
+  return (await ocrW.recognize(c)).data.text.split(/\n+/).map(s => s.trim()).filter(Boolean);
+}
+let share = null, autoT = null; const answered = new Set();
+function updShare() { shareBadge.style.display = share ? "inline" : "none"; shareBadge.textContent = autoT ? "● LIVE · AUTO" : "● LIVE"; }
+async function startShare() {
+  if (share) return;
+  try {
+    const st = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 5 }, audio: false });
+    const v = document.createElement("video"); v.srcObject = st; v.muted = true; await v.play();
+    st.getVideoTracks()[0].addEventListener("ended", stopShare);
+    share = { st, v }; updShare(); sfx.chime();
+    add("🖥 Screen share is live. Press F or tap “Answer screen” and I'll read it and answer every question I find. Turn on Auto-answer and I'll watch for new ones.", false);
+  } catch { add("Screen share cancelled.", false); sfx.err(); }
+}
+function stopShare() {
+  if (!share) return; clearInterval(autoT); autoT = null; share.st.getTracks().forEach(t => t.stop()); share = null; updShare(); add("⏹ Stopped sharing.", false);
+}
+async function autoTick() {
+  if (!share || busy) return; busy = true;
+  try { const res = await analyze(mergeLines(await ocrRead(await frameCanvas())), answered); if (res.length) { add("🖥 New on screen:\n\n" + res.join("\n\n"), false); sfx.chime(); say(res.join(". ")); } } catch {}
+  busy = false;
+}
+function toggleAuto() {
+  if (autoT) { clearInterval(autoT); autoT = null; updShare(); add("⏸ Auto-answer off.", false); return; }
+  if (!share) { add("Share your screen first (🖥 Share screen).", false); return; }
+  answered.clear(); autoT = setInterval(autoTick, mem.rage ? 3000 : 6000); updShare(); autoTick();
+  add("🤖 Auto-answer on: I'll watch the shared screen and answer new questions as they appear.", false);
 }
 function flash() { const f = el("div", "position:fixed;inset:0;background:#fff;z-index:2147483647;pointer-events:none"); document.body.append(f); f.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 480, easing: "ease-out" }).onfinish = () => f.remove(); }
 let busy = false;
@@ -391,11 +462,8 @@ async function snap(mode, scope) {
   const w = add("📸 Scanning…", false);
   try {
     let lines;
-    if (mode === "ocr") {
-      const c = await capture();
-      if (!window.Tesseract) await new Promise((ok, no) => { const s = document.createElement("script"); s.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"; s.onload = ok; s.onerror = no; document.head.append(s); });
-      lines = (await Tesseract.recognize(c, "eng")).data.text.split(/\n+/).map(s => s.trim()).filter(Boolean);
-    } else if (scope) {
+    if (mode === "ocr") { lines = mergeLines(await ocrRead(share ? await frameCanvas() : await capture())); }
+    else if (scope) {
       lines = readDOM(scope, false);
       if (!lines.length) { const a = scope.alt || scope.value || scope.getAttribute?.("aria-label") || scope.title; if (a) lines = [a]; }
     } else { const sel = String(getSelection()).trim(); lines = sel ? sel.split(/\n+/).map(s => s.trim()).filter(Boolean) : readDOM(); }
@@ -454,7 +522,7 @@ const btn = (label, title, fn, css = "") => {
 // sidebar
 const CATS = [["MAIN", [["Home", "🏠"], ["Scan", "📸"]]], ["TOOLKIT", [["Network", "🌐"], ["Math", "🧮"], ["Text", "🔤"], ["Dev", "💻"], ["Page", "📄"], ["System", "🖥"]]], ["EXTRAS", [["Fun", "🎮"], ["Info", "🔎"], ["Settings", "⚙️"]]]];
 const side = el("div", "width:150px;flex:none;border-right:1px solid var(--line);background:rgba(0,0,0,.25);padding:14px 10px;display:flex;flex-direction:column;gap:4px;overflow:auto");
-side.append(el("div", "font-weight:900;letter-spacing:.14em;font-size:11px;color:var(--a);margin-bottom:8px", "KHI'S UTILITY'S"));
+side.append(el("div", "font-weight:900;letter-spacing:.14em;font-size:11px;color:var(--a);margin-bottom:8px", "CANTFWME"));
 const navBtns = {};
 CATS.forEach(([grp, items]) => {
   side.append(el("div", "font-size:10px;color:#8c7cb5;margin:10px 0 2px 4px;letter-spacing:.1em", grp));
@@ -463,7 +531,8 @@ CATS.forEach(([grp, items]) => {
 const mainCol = el("div", "flex:1;min-width:0;display:flex;flex-direction:column");
 const head = el("div", "padding:10px 14px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;cursor:grab;touch-action:none;user-select:none");
 const ttl = el("div"); const crumb = el("div", "font-size:11px;color:#9a8bbf", "Pages / Home"); const badge = el("span", "margin-left:8px;color:#ff5a5a;font-weight:900;display:none", "● RAGE");
-const ttlMain = el("div", "font-weight:800;font-size:16px;color:var(--a)", "Dashboard"); ttlMain.append(badge); ttl.append(crumb, ttlMain);
+const shareBadge = el("span", "margin-left:8px;color:#7dffb2;font-weight:900;display:none", "● LIVE");
+const ttlMain = el("div", "font-weight:800;font-size:16px;color:var(--a)", "Dashboard"); ttlMain.append(badge, shareBadge); ttl.append(crumb, ttlMain);
 const hb = el("div", "display:flex;gap:6px");
 let introOn = false, shown = false;
 hb.append(btn("🎬", "Replay intro", () => { if (introOn) return; introOn = true; intro("replay").then(() => introOn = false); }, "padding:3px 8px"), btn("×", "Hide (RightShift)", () => toggleUI(), "padding:3px 9px;font-size:16px"));
@@ -516,7 +585,7 @@ function renderSettings() {
   row.append(rb, vb, tb); g.append(row);
   const vl = el("div", "font-size:12px;color:#b9a9e0", "Volume"), vs = el("input", "width:100%"); vs.type = "range"; vs.min = 0; vs.max = 1; vs.step = .05; vs.value = mem.vol; vs.oninput = () => { mem.vol = +vs.value; master.gain.value = mem.vol; save(); }; g.append(vl, vs);
   const d = card("🧯 Danger zone"), row2 = el("div", "display:flex;flex-wrap:wrap;gap:6px");
-  row2.append(btn("🗑 Wipe memory", "Forget everything", () => send("forget everything")), btn("⏏ Unload", "Remove Khi's Utility's", () => window.__khiOff())); d.append(row2);
+  row2.append(btn("🗑 Wipe memory", "Forget everything", () => send("forget everything")), btn("⏏ Unload", "Remove CantFwMe", () => window.__khiOff())); d.append(row2);
 }
 function showCat(n) {
   sfx.open(); drawer.replaceChildren(); crumb.textContent = "Pages / " + n; ttlMain.firstChild.textContent = n === "Home" ? "Dashboard" : n;
@@ -524,9 +593,9 @@ function showCat(n) {
   if (n === "Home") {
     const w = card(`Welcome back${mem.name ? ", " + mem.name : ""}`);
     w.append(el("div", "font-size:12px;color:#b9a9e0", `Glad to see you again! ${Object.keys(C).length}+ commands across 9 categories. Ask me anything, press F to scan, or pick a category on the left.`));
-    const r = el("div", "display:flex;flex-wrap:wrap;gap:6px"); [["📸 Scan", () => snap("dom")], ["😡 Rage", () => send("rage")], ["❓ Help", () => send("help")], ["🏓 Ping", () => send("ping")]].forEach(([l, f]) => r.append(btn(l, l, f))); w.append(r); return;
+    const r = el("div", "display:flex;flex-wrap:wrap;gap:6px"); [["🖥 Share & answer", () => share ? snap("ocr") : startShare().then(() => share && snap("ocr"))], ["😡 Rage", () => send("rage")], ["🎞 Credits", () => send("credits")], ["❓ Help", () => send("help")], ["🏓 Ping", () => send("ping")]].forEach(([l, f]) => r.append(btn(l, l, f))); w.append(r); return;
   }
-  if (n === "Scan") { [["📸 Scan screen (F)", "Read the whole screen", () => snap("dom")], ["🎯 Target", "Click any element to read it", startPick], ["🔍 OCR (⇧F)", "Screenshot + read text from images", () => snap("ocr")], ["🎤 Mic", "Ask by voice", mic], ["💧 Eyedrop", "Pick any color", eyedrop], ["🖼 Save shot", "Save a screenshot", saveShot]].forEach(([l, t, f]) => drawer.append(btn(l, t, f, "padding:8px 12px"))); return; }
+  if (n === "Scan") { [["🖥 Share screen", "Start / stop sharing your screen", () => share ? stopShare() : startShare()], ["🧠 Answer screen (F)", "Read the shared screen and answer every question on it", () => share ? snap("ocr") : startShare().then(() => share && snap("ocr"))], ["🤖 Auto-answer", "Watch the shared screen and answer new questions", toggleAuto], ["📸 Read this page", "Read the page text directly (no sharing needed)", () => snap("dom")], ["🎯 Target", "Click any element to read it", startPick], ["🎤 Mic", "Ask by voice", mic], ["💧 Eyedrop", "Pick any color", eyedrop], ["🖼 Save shot", "Save a screenshot", saveShot]].forEach(([l, t, f]) => drawer.append(btn(l, t, f, "padding:8px 12px"))); return; }
   if (n === "Settings") return renderSettings();
   Object.values(C).filter(c => c.cat === n).forEach(c => drawer.append(btn(c.key, c.desc, () => runFeature(c))));
 }
@@ -553,7 +622,7 @@ on(window, "keydown", e => {
   if (e.code === "ShiftRight") { e.preventDefault(); ctx.resume(); toggleUI(); return; }
   if (e.key === "Escape" && picking) { stopPick(); add("Target mode cancelled.", false); return; }
   const t = e.target; if (!shown || (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable)) || e.ctrlKey || e.metaKey || e.altKey) return;
-  if (e.key.toLowerCase() === "f") { e.preventDefault(); e.stopImmediatePropagation(); ctx.resume(); snap(e.shiftKey ? "ocr" : "dom"); }
+  if (e.key.toLowerCase() === "f") { e.preventDefault(); e.stopImmediatePropagation(); ctx.resume(); snap(share || e.shiftKey ? "ocr" : "dom"); }
 }, true);
 // live stats
 let fc = 0, fr; const tick = () => { fc++; fr = requestAnimationFrame(tick); }; tick();
@@ -663,7 +732,7 @@ function intro(mode = "main") {
       g.shadowColor = "#c084fc"; g.shadowBlur = size * .5; g.fillStyle = "#f5f0ff"; g.fillText(sh, x, y); g.restore();
     }
     const NAMES = ["Major", "Kaiden", "Aydrien", "Daniel", "Krishan", "Christan", "Christopher", "Kevin", "Jacob", "Bryant"];
-    const CRED = [["KHI'S UTILITY'S", .09, "t"], ["", .03], ["CREATED BY", .022, "h"], ["@InAInstant", .055, "b"], ["", .05], ["THE CREW", .022, "h"], ...NAMES.map(n => ["Wsp Luh " + n, .036, "n"]), ["", .06], ["THANK YOU FOR WATCHING", .024, "h"]];
+    const CRED = [["CANTFWME", .09, "t"], ["", .03], ["CREATED BY", .022, "h"], ["@InAInstant", .055, "b"], ["", .05], ["THE CREW", .022, "h"], ...NAMES.map(n => ["Wsp Luh " + n, .036, "n"]), ["", .06], ["THANK YOU FOR WATCHING", .024, "h"]];
     function credits(p) {
       const bh = H * .09; let tot = 0; const L = CRED.map(([t, s, k]) => { const o = { t, s: s * H, k, y: tot }; tot += o.s * (k ? 1.9 : 1); return o; });
       const off = H - p * (tot + H);
@@ -724,10 +793,10 @@ function intro(mode = "main") {
       if (si >= 2 && si <= 6) clouds(); if (si >= 4) ground(); worldFX(si, p);
       g.restore();
       if (si === 4) { g.lineWidth = 2; for (let i = 0; i < 46; i++) { const x = ((i * .6180339) % 1) * W, y = wrap(i * 311 - t * 2200 * (.5 + (i % 5) * .2), H + 400) - 200, len = 120 + (i % 7) * 40; g.strokeStyle = `rgba(233,213,255,${.15 * (p + .3)})`; g.beginPath(); g.moveTo(x, y); g.lineTo(x, y - len); g.stroke(); } }
-      if (si === 0) { g.globalAlpha = Math.sin(Math.PI * clamp((p - .2) / .7, 0, 1)); g.fillStyle = "#e9d5ff"; g.textAlign = "center"; g.textBaseline = "middle"; g.font = `700 ${Math.round(H * .028)}px 'Trebuchet MS',sans-serif`; try { g.letterSpacing = H * .01 + "px"; } catch {} g.fillText("A KHI'S UTILITY'S PRODUCTION", W / 2, H / 2); g.globalAlpha = 1; }
-      if (si === 6) { title("KHI'S UTILITY'S", H * .45, Math.min(W * .075, H * .14), clamp((p - .25) / .5, 0, 1)); g.save(); g.globalAlpha = clamp((p - .8) / .2, 0, 1); g.fillStyle = "#c4b5fd"; g.textAlign = "center"; g.textBaseline = "middle"; g.font = `600 ${Math.round(H * .03)}px 'Trebuchet MS',sans-serif`; g.fillText("One key. Every answer.", W / 2, H * .55); g.restore(); }
+      if (si === 0) { g.globalAlpha = Math.sin(Math.PI * clamp((p - .2) / .7, 0, 1)); g.fillStyle = "#e9d5ff"; g.textAlign = "center"; g.textBaseline = "middle"; g.font = `700 ${Math.round(H * .028)}px 'Trebuchet MS',sans-serif`; try { g.letterSpacing = H * .01 + "px"; } catch {} g.fillText("A CANTFWME PRODUCTION", W / 2, H / 2); g.globalAlpha = 1; }
+      if (si === 6) { title("CANTFWME", H * .45, Math.min(W * .075, H * .14), clamp((p - .25) / .5, 0, 1)); g.save(); g.globalAlpha = clamp((p - .8) / .2, 0, 1); g.fillStyle = "#c4b5fd"; g.textAlign = "center"; g.textBaseline = "middle"; g.font = `600 ${Math.round(H * .03)}px 'Trebuchet MS',sans-serif`; g.fillText("One key. Every answer.", W / 2, H * .55); g.restore(); }
       if (si === 7) credits(p);
-      if (si === 8) { title("KHI'S UTILITY'S", H * .45, Math.min(W * .075, H * .14), 1); g.save(); g.globalAlpha = .5 + .5 * Math.sin(t * 4); g.fillStyle = "#c4b5fd"; g.textAlign = "center"; g.font = `600 ${Math.round(H * .026)}px 'Trebuchet MS',sans-serif`; g.fillText("Click anywhere to continue", W / 2, H * .56); g.restore(); }
+      if (si === 8) { title("CANTFWME", H * .45, Math.min(W * .075, H * .14), 1); g.save(); g.globalAlpha = .5 + .5 * Math.sin(t * 4); g.fillStyle = "#c4b5fd"; g.textAlign = "center"; g.font = `600 ${Math.round(H * .026)}px 'Trebuchet MS',sans-serif`; g.fillText("Click anywhere to continue", W / 2, H * .56); g.restore(); }
       hud(si, p, t);
     }
     const frame = now => {
@@ -771,7 +840,7 @@ function intro(mode = "main") {
     if (ctx.state === "running") begin();
     else {
       const gt = el("div", "position:absolute;inset:0;z-index:6;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;color:#c4b5fd;font-family:'Trebuchet MS',sans-serif");
-      gt.append(el("div", "font-size:13px;letter-spacing:.3em;color:#8c7cb5", "KHI'S UTILITY'S"), el("div", "font-size:22px;font-weight:700", "Click to start"));
+      gt.append(el("div", "font-size:13px;letter-spacing:.3em;color:#8c7cb5", "CANTFWME"), el("div", "font-size:22px;font-weight:700", "Click to start"));
       gt.animate([{ opacity: .5 }, { opacity: 1 }], { duration: 900, iterations: Infinity, direction: "alternate" }); ov.append(gt);
       gt.addEventListener("click", e => { e.stopPropagation(); ctx.resume().then(() => { gt.remove(); begin(); }); });
     }
@@ -780,6 +849,7 @@ function intro(mode = "main") {
 
 // ================= BOOT =================
 window.__khiOff = () => {
+  try { stopShare(); ocrW && ocrW.terminate(); } catch {}
   offs.forEach(f => f()); stopPick(); clearInterval(si1); clearInterval(si2); cancelAnimationFrame(fr);
   if (mx) { clearInterval(mx.i); mx.c.remove(); }
   root.remove(); ["khi-intro", "khi-gate", "khi-outline"].forEach(i => document.getElementById(i)?.remove());
@@ -791,6 +861,6 @@ window.ai = send; window.scan = () => snap("dom");
 (async () => {
   introOn = true; await intro("main"); introOn = false;
   updStats(); updPing(); showCat("Home"); toggleUI();
-  add(`Welcome to Khi's Utility's${mem.name ? ", " + mem.name : ""}.\n\nPress F to scan the screen. Pick a category on the left, or just ask me anything.\nRightShift hides me · drag the title bar to move me · type help for all ${Object.keys(C).length} commands.`, false);
+  add(`Welcome to CantFwMe${mem.name ? ", " + mem.name : ""}.\n\nPress F to scan the screen. Pick a category on the left, or just ask me anything.\nRightShift hides me · drag the title bar to move me · type help for all ${Object.keys(C).length} commands.`, false);
 })();
 })();
