@@ -1,0 +1,796 @@
+(() => {
+if (window.__khiOff) window.__khiOff();
+["khi-root", "khi-intro", "khi-gate"].forEach(i => document.getElementById(i)?.remove());
+const offs = [];
+const on = (t, ev, fn, o) => { t.addEventListener(ev, fn, o); offs.push(() => t.removeEventListener(ev, fn, o)); };
+
+// ================= MEMORY & HELPERS =================
+const KEY = "5932884122779014";
+let mem = { name: null, facts: {}, cache: {}, voice: false, theme: 0, pos: null, ok: false, intro: 480, delay: 0, slow: false, rage: false, vol: 0.9 };
+try { Object.assign(mem, JSON.parse(localStorage.getItem("khi-util") || "{}")); } catch {}
+const save = () => { try { localStorage.setItem("khi-util", JSON.stringify(mem)); } catch {} };
+const pick = a => a[Math.floor(Math.random() * a.length)];
+const rnd = (a, b) => a + Math.random() * (b - a);
+const lerp = (a, b, t) => a + (b - a) * t;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const wrap = (v, m) => ((v % m) + m) % m;
+const fmt = n => Number.isInteger(n) ? String(n) : String(+n.toPrecision(10));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const getJSON = async (u, o) => { const r = await fetch(u, o); if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); };
+const el = (tag, css, text) => { const e = document.createElement(tag); if (css) e.style.cssText = css; if (text != null) e.textContent = text; return e; };
+const nums = a => (String(a).match(/-?\d+(\.\d+)?/g) || []).map(Number);
+const THEMES = [
+  { n: "Lunar", a: "#c084fc", bg: "rgba(12,6,26,.95)", b2: "#1d1038", line: "#3b2470" },
+  { n: "Neon", a: "#19e6ff", bg: "rgba(7,14,20,.95)", b2: "#12222d", line: "#1f3a48" },
+  { n: "Ember", a: "#ff8a3d", bg: "rgba(20,10,6,.95)", b2: "#2a1710", line: "#4a2a1c" },
+  { n: "Rage", a: "#ff3b3b", bg: "rgba(24,4,4,.96)", b2: "#330c0c", line: "#661a1a" }];
+
+// ================= SOUND ENGINE =================
+const ctx = new (window.AudioContext || window.webkitAudioContext)();
+const master = ctx.createGain(); master.gain.value = mem.vol;
+const comp = ctx.createDynamicsCompressor(); comp.threshold.value = -14; comp.ratio.value = 6;
+master.connect(comp); comp.connect(ctx.destination);
+const verb = ctx.createConvolver();
+{ const len = ctx.sampleRate * 2.4, b = ctx.createBuffer(2, len, ctx.sampleRate);
+  for (let c = 0; c < 2; c++) { const d = b.getChannelData(c); for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.6); }
+  verb.buffer = b; }
+const wet = ctx.createGain(); wet.gain.value = 0.38; verb.connect(wet); wet.connect(master);
+const nbuf = (() => { const b = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate), d = b.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; return b; })();
+function tone(type, f0, f1, t, dur, vol, rv = 0.3, atk = 0.005) {
+  const o = ctx.createOscillator(), g = ctx.createGain(), T = ctx.currentTime + t;
+  o.type = type; o.frequency.setValueAtTime(f0, T); if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1, T + dur);
+  g.gain.setValueAtTime(0.0001, T); g.gain.linearRampToValueAtTime(vol, T + atk); g.gain.exponentialRampToValueAtTime(0.0001, T + dur);
+  o.connect(g); g.connect(master);
+  if (rv) { const s = ctx.createGain(); s.gain.value = rv; g.connect(s); s.connect(verb); }
+  o.start(T); o.stop(T + dur + 0.05);
+}
+function noise(ft, f0, f1, t, dur, vol, Q = 1, rv = 0.2, atk = 0.005) {
+  const s = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain(), T = ctx.currentTime + t;
+  s.buffer = nbuf; s.loop = true; f.type = ft; f.Q.value = Q;
+  f.frequency.setValueAtTime(f0, T); f.frequency.exponentialRampToValueAtTime(f1, T + dur);
+  g.gain.setValueAtTime(0.0001, T); g.gain.linearRampToValueAtTime(vol, T + atk); g.gain.exponentialRampToValueAtTime(0.0001, T + dur);
+  s.connect(f); f.connect(g); g.connect(master);
+  if (rv) { const r = ctx.createGain(); r.gain.value = rv; g.connect(r); r.connect(verb); }
+  s.start(T); s.stop(T + dur + 0.05);
+}
+function bell(f, t = 0, dur = 1.2, vol = .07, rv = .5, ratio = 3.5, idx = 2) {
+  const T = ctx.currentTime + t, o = ctx.createOscillator(), m = ctx.createOscillator(), mg = ctx.createGain(), g = ctx.createGain();
+  o.frequency.value = f; m.frequency.value = f * ratio;
+  mg.gain.setValueAtTime(f * idx, T); mg.gain.exponentialRampToValueAtTime(.01, T + dur * .6); m.connect(mg); mg.connect(o.frequency);
+  g.gain.setValueAtTime(.0001, T); g.gain.linearRampToValueAtTime(vol, T + .004); g.gain.exponentialRampToValueAtTime(.0001, T + dur);
+  o.connect(g); g.connect(master);
+  if (rv) { const s = ctx.createGain(); s.gain.value = rv; g.connect(s); s.connect(verb); }
+  o.start(T); m.start(T); o.stop(T + dur + .05); m.stop(T + dur + .05);
+}
+const sfx = {
+  hover() { bell(2093, 0, .25, .016, .4, 2, 1); },
+  click() { noise("lowpass", 3200, 700, 0, .035, .22, .8, 0, .001); tone("sine", 200, 80, 0, .09, .22, .05, .002); bell(1568, 0, .3, .02, .3, 2.01, .5); },
+  msg() { bell(784, 0, 1.1, .06, .55); bell(1175, .09, 1.3, .045, .6); },
+  tick() { noise("bandpass", 2800, 2000, 0, .03, .12, 3, .1, .001); bell(1760, 0, .2, .02, .2); },
+  ping() { bell(1320, 0, 1.4, .06, .7, 1.5, .6); bell(1980, 0, .9, .03, .7, 1.5, .4); },
+  chime() { [523.25, 659.25, 783.99, 987.77, 1318.5].forEach((f, i) => { bell(f, i * .09, 2.2, .06, .8, 3.5, 1.5); bell(f * 2, i * .09 + .02, 1.2, .02, .8, 2, 1); }); tone("sine", 130.8, 130.8, 0, 2.5, .05, .6, .4); },
+  err() { tone("sine", 123, 98, 0, .45, .16, .3, .005); tone("sine", 130, 104, 0, .45, .12, .3, .005); noise("lowpass", 900, 150, 0, .35, .12, 1, .2, .01); },
+  whoosh(d = .9) { noise("bandpass", 300, 4200, 0, d * .55, .35, 2, .4, d * .4); noise("bandpass", 4200, 250, d * .5, d * .5, .25, 2, .4, .02); },
+  riser(d = 2.2) { noise("highpass", 250, 9000, 0, d, .3, 1, .3, d * .92); tone("sawtooth", 70, 700, 0, d, .05, .5, d * .92); tone("sawtooth", 70.8, 708, 0, d, .05, .5, d * .92); tone("sine", 35, 140, 0, d, .18, 0, d * .9); bell(1318.5, d * .92, 2.5, .05, .9, 3.5, 1.5); },
+  boom() { tone("sine", 90, 30, 0, 1.8, .7, .4, .003); tone("sine", 55, 38, 0, 2.4, .45, .5, .003); noise("lowpass", 2500, 80, 0, 1.4, .55, .7, .6, .002); tone("sawtooth", 110, 55, 0, 1.2, .1, .5, .003); noise("highpass", 3000, 9000, 0, .35, .2, 1, .7, .002); noise("bandpass", 1800, 300, .15, 1.6, .18, 1.2, .8, .05); },
+  shutter() { noise("bandpass", 4200, 2600, 0, .045, .4, 1.2, .05); tone("sine", 150, 55, 0, .12, .45, 0); noise("bandpass", 2300, 1400, .1, .07, .35, 1.2, .05); tone("sine", 110, 50, .1, .14, .4, 0); },
+  scan() { noise("bandpass", 300, 5000, 0, .6, .16, 2.5, .4, .45); [0, .12, .24, .36].forEach((t, i) => bell(1046.5 * (1 + i * .25), t + .1, .7, .03, .6, 3, 1)); },
+  open() { noise("bandpass", 400, 3000, 0, .3, .12, 2, .4, .18); bell(659.25, 0, 1, .05, .6); bell(987.77, .07, 1.2, .04, .6); },
+  close() { noise("bandpass", 3000, 400, 0, .3, .12, 2, .4, .02); bell(987.77, 0, .7, .04, .6); bell(659.25, .07, .9, .035, .6); }
+};
+function pad() {
+  const nodes = [], lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 500; lp.Q.value = 4;
+  const lfo = ctx.createOscillator(), lg = ctx.createGain(); lfo.frequency.value = .12; lg.gain.value = 260; lfo.connect(lg); lg.connect(lp.frequency); lfo.start();
+  const out = ctx.createGain(); out.gain.value = .0001; out.gain.linearRampToValueAtTime(.05, ctx.currentTime + 2.5); lp.connect(out); out.connect(master);
+  const rs = ctx.createGain(); rs.gain.value = .6; out.connect(rs); rs.connect(verb);
+  [55, 110, 164.81, 220, 277.18, 329.63].forEach((f, i) => [-6, 6].forEach(d => { const o = ctx.createOscillator(); o.type = "sawtooth"; o.frequency.value = f; o.detune.value = d; const g = ctx.createGain(); g.gain.value = i === 0 ? .5 : .18; o.connect(g); g.connect(lp); o.start(); nodes.push(o); }));
+  return () => { out.gain.cancelScheduledValues(ctx.currentTime); out.gain.setTargetAtTime(0, ctx.currentTime, .35); nodes.concat(lfo).forEach(o => o.stop(ctx.currentTime + 2)); };
+}
+const say = t => { if (!mem.voice || !window.speechSynthesis) return; speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(String(t).slice(0, 400))); };
+
+// ================= BRAIN: MATH / UNITS =================
+const FN = "sqrt|cbrt|sin|cos|tan|asin|acos|atan|log|ln|abs|round|floor|ceil|exp|pi|e";
+function calc(s) {
+  let t = s.toLowerCase().replace(/^(what('s| is)|calculate|calc|compute|solve)\s+/, "").replace(/\s*(=|equals)\s*\??$/, "");
+  let m = t.match(/^([\d.]+)\s*(?:%|percent)\s*of\s*([\d.]+)$/); if (m) return fmt(m[1] * m[2] / 100);
+  t = t.replace(/square root of\s*([\d.]+)/g, "sqrt($1)").replace(/\bplus\b/g, "+").replace(/\bminus\b/g, "-")
+    .replace(/\b(times|multiplied by)\b/g, "*").replace(/\b(divided by|over)\b/g, "/").replace(/\bto the power of\b/g, "**")
+    .replace(/\bsquared\b/g, "**2").replace(/\bcubed\b/g, "**3").replace(/\bmod\b/g, "%").replace(/\^/g, "**")
+    .replace(/×/g, "*").replace(/÷/g, "/").replace(/(\d)\s*x\s*(\d)/g, "$1*$2");
+  const fnRe = new RegExp("\\b(" + FN + ")\\b", "g");
+  if (!/^[\d\s+\-*/().%,]*$/.test(t.replace(fnRe, ""))) return null;
+  if (!/[+*/%]|\d\s*-\s*\d|\(|\b(sqrt|cbrt|sin|cos|tan|asin|acos|atan|log|ln|abs|round|floor|ceil|exp)\b/.test(t)) return null;
+  const expr = t.replace(fnRe, n => n === "pi" ? "Math.PI" : n === "e" ? "Math.E" : n === "ln" ? "Math.log" : n === "log" ? "Math.log10" : "Math." + n);
+  try { const v = Function('"use strict"; return (' + expr + ")")(); return typeof v === "number" && isFinite(v) ? fmt(v) : null; } catch { return null; }
+}
+const U = { m:["L",1], meter:["L",1], meters:["L",1], km:["L",1000], cm:["L",.01], mm:["L",.001], mi:["L",1609.344], mile:["L",1609.344], miles:["L",1609.344], ft:["L",.3048], feet:["L",.3048], foot:["L",.3048], in:["L",.0254], inch:["L",.0254], inches:["L",.0254], yd:["L",.9144], kg:["M",1], g:["M",.001], mg:["M",1e-6], lb:["M",.45359237], lbs:["M",.45359237], oz:["M",.0283495], l:["V",1], liter:["V",1], liters:["V",1], ml:["V",.001], gal:["V",3.78541], gallon:["V",3.78541], gallons:["V",3.78541], c:["T","c"], celsius:["T","c"], f:["T","f"], fahrenheit:["T","f"], k:["T","k"], kelvin:["T","k"] };
+function conv(v, a, b) {
+  const A = U[a], B = U[b]; if (!A || !B || A[0] !== B[0]) return null;
+  if (A[0] === "T") { const c = A[1] === "c" ? v : A[1] === "f" ? (v - 32) * 5 / 9 : v - 273.15; return B[1] === "c" ? c : B[1] === "f" ? c * 9 / 5 + 32 : c + 273.15; }
+  return v * A[1] / B[1];
+}
+
+// ================= COMMAND REGISTRY =================
+const C = Object.create(null);
+const def = (cat, key, desc, run, need) => { C[key] = { cat, key, desc, run, need: !!need }; };
+const ms = () => performance.now();
+const geo = async name => { const g = (await getJSON("https://geocoding-api.open-meteo.com/v1/search?name=" + encodeURIComponent(name) + "&count=1")).results?.[0]; if (!g) throw new Error(`I couldn't find "${name}".`); return g; };
+const hash = async (alg, s) => [...new Uint8Array(await crypto.subtle.digest(alg, new TextEncoder().encode(s)))].map(b => b.toString(16).padStart(2, "0")).join("");
+const pingOnce = async () => { const t = ms(); await fetch("https://1.1.1.1/cdn-cgi/trace?" + Math.random(), { mode: "no-cors", cache: "no-store" }); return ms() - t; };
+const fl = { night: false };
+const applyFilter = () => { const f = fl.night ? "invert(1) hue-rotate(180deg)" : ""; document.documentElement.style.filter = f; if (typeof root !== "undefined") root.style.filter = f; };
+const copy = async t => { try { await navigator.clipboard.writeText(t); return true; } catch { return false; } };
+
+// ---- NETWORK
+def("Network", "ip", "Your public IP", async () => "🌐 " + (await getJSON("https://api.ipify.org?format=json")).ip);
+def("Network", "ipinfo", "IP location & ISP", async () => { const d = await getJSON("https://ipwho.is/"); return `📍 ${d.ip}\n${d.city}, ${d.region}, ${d.country}\nISP: ${d.connection?.isp || "?"}\nTimezone: ${d.timezone?.id || "?"}`; });
+def("Network", "ping", "Latency to Cloudflare", async () => `🏓 ${Math.round(await pingOnce())} ms`);
+def("Network", "jitter", "5-ping jitter test", async () => { const r = []; for (let i = 0; i < 5; i++) r.push(await pingOnce()); const avg = r.reduce((a, b) => a + b) / 5; return `📶 ${r.map(Math.round).join(", ")} ms\navg ${Math.round(avg)} ms · jitter ${Math.round(Math.max(...r) - Math.min(...r))} ms`; });
+def("Network", "speed", "Download speed test (10 MB)", async () => { const t = ms(), b = await (await fetch("https://speed.cloudflare.com/__down?bytes=10000000", { cache: "no-store" })).arrayBuffer(), s = (ms() - t) / 1000; return `⚡ ${(b.byteLength * 8 / 1e6 / s).toFixed(1)} Mbps (${(b.byteLength / 1e6).toFixed(0)} MB in ${s.toFixed(1)}s)`; });
+def("Network", "netinfo", "Connection type & status", () => { const c = navigator.connection; return `📡 ${navigator.onLine ? "Online" : "Offline"}` + (c ? `\nType: ${c.effectiveType} · ↓ ${c.downlink} Mbps · RTT ${c.rtt} ms${c.saveData ? " · data saver" : ""}` : "\n(Connection API unavailable)"); });
+def("Network", "dns", "dns example.com", async a => { const d = await getJSON("https://cloudflare-dns.com/dns-query?name=" + encodeURIComponent(a) + "&type=A", { headers: { accept: "application/dns-json" } }); return d.Answer ? "🧭 " + d.Answer.map(x => x.data).join(", ") : "No A records."; }, 1);
+def("Network", "uptime", "uptime example.com", async a => { const u = /^https?:/.test(a) ? a : "https://" + a, t = ms(); try { await fetch(u, { mode: "no-cors", cache: "no-store" }); return `✅ ${a} reachable (${Math.round(ms() - t)} ms)`; } catch { return `❌ ${a} unreachable`; } }, 1);
+def("Network", "headers", "Response headers of this page", async () => { const r = await fetch(location.href, { method: "HEAD" }); return "📨 " + r.status + "\n" + [...r.headers].slice(0, 14).map(([k, v]) => k + ": " + v.slice(0, 60)).join("\n"); });
+def("Network", "resources", "Requests & transfer size", () => { const e = performance.getEntriesByType("resource"); return `📦 ${e.length} requests · ${(e.reduce((a, x) => a + (x.transferSize || 0), 0) / 1024).toFixed(0)} KB transferred`; });
+def("Network", "thirdparty", "External hosts this page talks to", () => { const h = new Set(performance.getEntriesByType("resource").map(x => { try { return new URL(x.name).hostname; } catch { return ""; } })); h.delete(location.hostname); h.delete(""); return `🕵️ ${h.size} external hosts\n` + [...h].slice(0, 15).join("\n"); });
+def("Network", "https", "Security check", () => `🔒 ${location.protocol === "https:" ? "HTTPS ✓" : "Not HTTPS ✗"} · secure context: ${isSecureContext} · cookies: ${document.cookie ? document.cookie.split(";").length : 0}`);
+def("Network", "trace", "Cloudflare trace (colo, loc)", async () => "🛰 " + (await (await fetch("https://1.1.1.1/cdn-cgi/trace")).text()).split("\n").filter(l => /^(ip|loc|colo|http|tls)=/.test(l)).join(" · "));
+
+// ---- PAGE
+const xray = () => {
+  const els = [...document.querySelectorAll("body *")].filter(e => !e.closest("#khi-root")), fonts = {};
+  els.slice(0, 400).forEach(e => { const f = getComputedStyle(e).fontFamily.split(",")[0].replace(/["']/g, "").trim(); fonts[f] = (fonts[f] || 0) + 1; });
+  const words = (document.body.innerText || "").trim().split(/\s+/).length, nav = performance.getEntriesByType("navigation")[0];
+  return `🩻 Page X-Ray\n• Title: ${document.title}\n• Words: ${words} (~${Math.max(1, Math.round(words / 230))} min read)\n• Links: ${document.links.length} · Images: ${document.images.length} · Forms: ${document.forms.length}\n• Headings: ${document.querySelectorAll("h1,h2,h3").length} · Scripts: ${document.scripts.length} · Elements: ${els.length}\n• Fonts: ${Object.entries(fonts).sort((a, b) => b[1] - a[1]).slice(0, 3).map(x => x[0]).join(", ")}\n• Load: ${nav ? Math.round(nav.duration) + " ms" : "n/a"}`;
+};
+const pageText = () => (document.body.innerText || "");
+def("Page", "xray", "Page stats", xray);
+def("Page", "pagewords", "Word count & reading time", () => { const w = pageText().trim().split(/\s+/).length; return `📖 ${w} words · ~${Math.max(1, Math.round(w / 230))} min`; });
+def("Page", "links", "List links", () => `🔗 ${document.links.length} links\n` + [...document.links].slice(0, 15).map(a => `${(a.innerText.trim().slice(0, 28) || "(no text)")} → ${a.hostname}`).join("\n"));
+def("Page", "images", "Image count & missing alt", () => `🖼 ${document.images.length} images · ${[...document.images].filter(i => !i.alt).length} missing alt text`);
+def("Page", "headings", "Heading outline", () => "🗂 " + ([...document.querySelectorAll("h1,h2,h3")].filter(h => !h.closest("#khi-root")).slice(0, 20).map(h => h.tagName + " " + h.innerText.trim().slice(0, 50)).join("\n") || "No headings."));
+def("Page", "meta", "Meta tags", () => { const m = n => document.querySelector(`meta[name="${n}"],meta[property="${n}"]`)?.content || "—"; return `🏷 ${document.title}\nDescription: ${m("description").slice(0, 120)}\nLang: ${document.documentElement.lang || "—"} · Charset: ${document.characterSet}\nCanonical: ${document.querySelector('link[rel=canonical]')?.href || "—"}\nOG title: ${m("og:title").slice(0, 80)}`; });
+def("Page", "colors", "Top colors used", () => { const c = {}; [...document.querySelectorAll("body *")].filter(e => !e.closest("#khi-root")).slice(0, 400).forEach(e => { const s = getComputedStyle(e); [s.color, s.backgroundColor].forEach(v => { if (v && !/rgba\(0, 0, 0, 0\)/.test(v)) c[v] = (c[v] || 0) + 1; }); }); return "🎨 " + Object.entries(c).sort((a, b) => b[1] - a[1]).slice(0, 6).map(x => x[0]).join("\n   "); });
+def("Page", "outline", "Toggle element outlines", () => { let s = document.getElementById("khi-outline"); if (s) { s.remove(); return "Outlines off."; } s = el("style"); s.id = "khi-outline"; s.textContent = "body *:not(#khi-root):not(#khi-root *){outline:1px solid rgba(192,132,252,.55)!important}"; document.head.append(s); return "🔲 Outlines on."; });
+def("Page", "zoom", "zoom + / zoom - / zoom 120", a => { const cur = parseFloat(document.body.style.zoom || 1); let z = a === "+" ? cur + .1 : a === "-" ? cur - .1 : (nums(a)[0] || 100) / 100; z = clamp(z, .3, 3); document.body.style.zoom = z; return `🔎 Zoom ${Math.round(z * 100)}%`; });
+def("Page", "edit", "Toggle edit-anything mode", () => { document.designMode = document.designMode === "on" ? "off" : "on"; return "✏️ Edit mode " + document.designMode; });
+def("Page", "night", "Invert page colors", () => { fl.night = !fl.night; applyFilter(); return fl.night ? "🌙 Night mode on." : "☀️ Night mode off."; });
+def("Page", "top", "Scroll to top", () => { scrollTo({ top: 0, behavior: "smooth" }); return "⬆️ Top"; });
+def("Page", "bottom", "Scroll to bottom", () => { scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" }); return "⬇️ Bottom"; });
+def("Page", "copytext", "Copy all page text", async () => (await copy(pageText())) ? "📋 Page text copied." : "Clipboard blocked.");
+def("Page", "url", "Show & copy URL", async () => { await copy(location.href); return "🔗 " + location.href; });
+def("Page", "storage", "localStorage / sessionStorage usage", () => { const sz = s => Object.keys(s).reduce((a, k) => a + k.length + (s.getItem(k) || "").length, 0); return `💾 localStorage: ${localStorage.length} keys (${sz(localStorage)} chars)\nsessionStorage: ${sessionStorage.length} keys (${sz(sessionStorage)} chars)`; });
+def("Page", "cookies", "Cookie names", () => "🍪 " + (document.cookie ? document.cookie.split(";").map(c => c.split("=")[0].trim()).join(", ") : "No readable cookies."));
+def("Page", "forms", "Forms & inputs", () => `📝 ${document.forms.length} forms · ${document.querySelectorAll("input,textarea,select").length} fields`);
+def("Page", "find", "find <word> — count matches", a => { const n = (pageText().toLowerCase().match(new RegExp(a.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g")) || []).length; return `🔍 "${a}" appears ${n}×`; }, 1);
+def("Page", "emails", "Emails found on page", () => "📧 " + ([...new Set(pageText().match(/[\w.+-]+@[\w-]+\.[\w.-]+/g) || [])].slice(0, 15).join("\n") || "None found."));
+def("Page", "wordfreq", "Most used words", () => { const f = {}; (pageText().toLowerCase().match(/[a-z']{4,}/g) || []).forEach(w => f[w] = (f[w] || 0) + 1); return "📊 " + Object.entries(f).sort((a, b) => b[1] - a[1]).slice(0, 8).map(x => `${x[0]} (${x[1]})`).join(", "); });
+def("Page", "tables", "Table count", () => `📋 ${document.querySelectorAll("table").length} tables`);
+def("Page", "fps", "Measure FPS", () => new Promise(r => { let n = 0; const t = ms(), f = () => { n++; ms() - t < 1000 ? requestAnimationFrame(f) : r(`🎞 ${n} fps`); }; requestAnimationFrame(f); }));
+
+// ---- SYSTEM
+def("System", "sysinfo", "Device summary", () => `🖥 ${navigator.platform} · ${navigator.hardwareConcurrency || "?"} cores${navigator.deviceMemory ? " · " + navigator.deviceMemory + " GB RAM" : ""}\nLang: ${navigator.language} · Touch: ${navigator.maxTouchPoints > 0}\nUA: ${navigator.userAgent.slice(0, 110)}`);
+def("System", "screen", "Screen & viewport", () => `🖵 Screen ${screen.width}×${screen.height} · Viewport ${innerWidth}×${innerHeight} · DPR ${devicePixelRatio} · ${screen.colorDepth}-bit`);
+def("System", "battery", "Battery level", async () => { if (!navigator.getBattery) return "Battery API unavailable."; const b = await navigator.getBattery(); return `🔋 ${Math.round(b.level * 100)}% ${b.charging ? "(charging)" : "(on battery)"}`; });
+def("System", "gpu", "GPU renderer", () => { const g = document.createElement("canvas").getContext("webgl"); if (!g) return "No WebGL."; const e = g.getExtension("WEBGL_debug_renderer_info"); return "🎮 " + (e ? g.getParameter(e.UNMASKED_RENDERER_WEBGL) : g.getParameter(g.RENDERER)); });
+def("System", "timezone", "Your timezone", () => `🕒 ${Intl.DateTimeFormat().resolvedOptions().timeZone} (UTC${-new Date().getTimezoneOffset() >= 0 ? "+" : ""}${-new Date().getTimezoneOffset() / 60})`);
+def("System", "memory", "JS heap usage", () => performance.memory ? `🧠 ${(performance.memory.usedJSHeapSize / 1048576).toFixed(0)} / ${(performance.memory.jsHeapSizeLimit / 1048576).toFixed(0)} MB` : "Memory API is Chrome-only.");
+def("System", "quota", "Storage quota", async () => { const e = await navigator.storage.estimate(); return `💽 ${(e.usage / 1048576).toFixed(1)} MB used of ${(e.quota / 1073741824).toFixed(1)} GB`; });
+def("System", "fullscreen", "Toggle fullscreen", () => { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); return "⛶ Toggled fullscreen."; });
+def("System", "clipboard", "Read clipboard", async () => "📋 " + (await navigator.clipboard.readText() || "(empty)"));
+def("System", "copy", "copy <text>", async a => (await copy(a)) ? "📋 Copied." : "Clipboard blocked.", 1);
+def("System", "perms", "Permission states", async () => { const o = []; for (const n of ["geolocation", "notifications", "camera", "microphone", "clipboard-read"]) { try { o.push(`${n}: ${(await navigator.permissions.query({ name: n })).state}`); } catch {} } return "🔐 " + o.join("\n"); });
+def("System", "now", "Date & time", () => "🕒 " + new Date().toLocaleString(undefined, { dateStyle: "full", timeStyle: "medium" }));
+def("System", "world", "world tokyo | london | paris | sydney | dubai | la | ny", a => { const Z = { tokyo: "Asia/Tokyo", london: "Europe/London", paris: "Europe/Paris", sydney: "Australia/Sydney", dubai: "Asia/Dubai", la: "America/Los_Angeles", ny: "America/New_York", chicago: "America/Chicago", delhi: "Asia/Kolkata", berlin: "Europe/Berlin" }, k = a.toLowerCase().replace("new york", "ny").replace("los angeles", "la"); return Z[k] ? `🌍 ${a}: ${new Date().toLocaleString(undefined, { timeZone: Z[k], dateStyle: "medium", timeStyle: "short" })}` : "Try: " + Object.keys(Z).join(", "); }, 1);
+
+// ---- MATH
+const isPrime = n => { if (n < 2 || !Number.isInteger(n)) return false; for (let i = 2; i * i <= n; i++) if (n % i === 0) return false; return true; };
+const gcd = (a, b) => b ? gcd(b, a % b) : Math.abs(a);
+def("Math", "tip", "tip <bill> [percent]", a => { const [b, p = 18] = nums(a); if (b == null) return "Usage: tip 84.5 20"; const t = b * p / 100; return `💵 Tip ${p}%: $${t.toFixed(2)} · Total $${(b + t).toFixed(2)}`; }, 1);
+def("Math", "sum", "sum 1 2 3", a => fmt(nums(a).reduce((x, y) => x + y, 0)), 1);
+def("Math", "avg", "avg 1 2 3", a => { const n = nums(a); return n.length ? fmt(n.reduce((x, y) => x + y) / n.length) : "Give me numbers."; }, 1);
+def("Math", "median", "median 1 5 9", a => { const n = nums(a).sort((x, y) => x - y); if (!n.length) return "Give me numbers."; const m = n.length >> 1; return fmt(n.length % 2 ? n[m] : (n[m - 1] + n[m]) / 2); }, 1);
+def("Math", "stats", "stats 1 2 3 4", a => { const n = nums(a); if (!n.length) return "Give me numbers."; const s = n.reduce((x, y) => x + y), mean = s / n.length, sd = Math.sqrt(n.reduce((x, y) => x + (y - mean) ** 2, 0) / n.length); return `📈 n=${n.length} · sum ${fmt(s)} · mean ${fmt(mean)} · min ${Math.min(...n)} · max ${Math.max(...n)} · σ ${fmt(sd)}`; }, 1);
+def("Math", "prime", "prime 97", a => { const n = nums(a)[0]; return n == null ? "Usage: prime 97" : `${n} is ${isPrime(n) ? "" : "not "}prime.`; }, 1);
+def("Math", "factors", "factors 360", a => { let n = nums(a)[0]; if (!n || n < 2) return "Usage: factors 360"; const o = []; for (let i = 2; i * i <= n; i++) while (n % i === 0) { o.push(i); n /= i; } if (n > 1) o.push(n); return o.join(" × "); }, 1);
+def("Math", "fact", "fact 10", a => { const n = nums(a)[0]; if (n == null || n < 0 || n > 170) return "Use 0–170."; let r = 1; for (let i = 2; i <= n; i++) r *= i; return fmt(r); }, 1);
+def("Math", "fib", "fib 50", a => { const n = nums(a)[0]; if (n == null || n < 0 || n > 1000) return "Use 0–1000."; let x = 0n, y = 1n; for (let i = 0; i < n; i++) [x, y] = [y, x + y]; return x.toString(); }, 1);
+def("Math", "gcd", "gcd 48 18", a => { const [x, y] = nums(a); return y == null ? "Usage: gcd 48 18" : String(gcd(x, y)); }, 1);
+def("Math", "lcm", "lcm 4 6", a => { const [x, y] = nums(a); return y == null ? "Usage: lcm 4 6" : String(Math.abs(x * y) / gcd(x, y)); }, 1);
+def("Math", "base", "base 255 10 2", a => { const [n, f, t] = a.split(/\s+/); return t ? parseInt(n, +f).toString(+t).toUpperCase() : "Usage: base 255 10 16"; }, 1);
+def("Math", "quad", "quad 1 -3 2", a => { const [x, y, z] = nums(a); if (z == null) return "Usage: quad a b c"; const d = y * y - 4 * x * z; if (d < 0) return `No real roots (disc ${fmt(d)}).`; return `x = ${fmt((-y + Math.sqrt(d)) / (2 * x))}, ${fmt((-y - Math.sqrt(d)) / (2 * x))}`; }, 1);
+def("Math", "roman", "roman 2026 | roman MMXXVI", a => { const R = [["M", 1000], ["CM", 900], ["D", 500], ["CD", 400], ["C", 100], ["XC", 90], ["L", 50], ["XL", 40], ["X", 10], ["IX", 9], ["V", 5], ["IV", 4], ["I", 1]]; if (/^\d+$/.test(a)) { let n = +a, s = ""; if (n < 1 || n > 3999) return "Use 1–3999."; for (const [r, v] of R) while (n >= v) { s += r; n -= v; } return s; } let s = a.toUpperCase(), n = 0; for (const [r, v] of R) while (s.startsWith(r)) { n += v; s = s.slice(r.length); } return s ? "Not a roman numeral." : String(n); }, 1);
+def("Math", "bmi", "bmi <kg> <cm>", a => { const [w, h] = nums(a); return h ? `⚖️ BMI ${(w / ((h / 100) ** 2)).toFixed(1)}` : "Usage: bmi 70 175 (kg, cm)"; }, 1);
+def("Math", "loan", "loan <amount> <rate%> <years>", a => { const [p, r, y] = nums(a); if (y == null) return "Usage: loan 20000 6.5 5"; const i = r / 1200, n = y * 12, m = i ? p * i / (1 - Math.pow(1 + i, -n)) : p / n; return `🏦 $${m.toFixed(2)}/month · total $${(m * n).toFixed(2)}`; }, 1);
+def("Math", "interest", "interest <amount> <rate%> <years>", a => { const [p, r, y] = nums(a); return y == null ? "Usage: interest 1000 5 10" : `📈 $${(p * Math.pow(1 + r / 100, y)).toFixed(2)} after ${y} yrs (compounded yearly)`; }, 1);
+def("Math", "pct", "pct 30 120 → 30 is 25% of 120", a => { const [x, y] = nums(a); return y ? `${fmt(x)} is ${fmt(x / y * 100)}% of ${fmt(y)}` : "Usage: pct 30 120"; }, 1);
+def("Math", "age", "age 2008-05-17", a => { const d = new Date(a); if (isNaN(d)) return "Use YYYY-MM-DD."; const n = new Date(); let y = n.getFullYear() - d.getFullYear(); if (n < new Date(n.getFullYear(), d.getMonth(), d.getDate())) y--; return `🎂 ${y} years old (${Math.floor((n - d) / 864e5)} days)`; }, 1);
+def("Math", "days", "days 2026-12-25 (until / since)", a => { const d = new Date(a); if (isNaN(d)) return "Use YYYY-MM-DD."; const n = Math.round((d - new Date()) / 864e5); return n >= 0 ? `📅 ${n} days until ${a}` : `📅 ${-n} days since ${a}`; }, 1);
+def("Math", "units", "List supported units", () => "📏 " + Object.keys(U).join(", ") + "\nExample: 5 miles to km · 72 f to c · 10 usd to eur");
+
+// ---- TEXT
+const MORSE = { a: ".-", b: "-...", c: "-.-.", d: "-..", e: ".", f: "..-.", g: "--.", h: "....", i: "..", j: ".---", k: "-.-", l: ".-..", m: "--", n: "-.", o: "---", p: ".--.", q: "--.-", r: ".-.", s: "...", t: "-", u: "..-", v: "...-", w: ".--", x: "-..-", y: "-.--", z: "--..", 0: "-----", 1: ".----", 2: "..---", 3: "...--", 4: "....-", 5: ".....", 6: "-....", 7: "--...", 8: "---..", 9: "----." };
+const UNMORSE = Object.fromEntries(Object.entries(MORSE).map(([k, v]) => [v, k]));
+const TX = {
+  upper: s => s.toUpperCase(), lower: s => s.toLowerCase(),
+  title: s => s.toLowerCase().replace(/\b\w/g, c => c.toUpperCase()),
+  reverse: s => [...s].reverse().join(""),
+  slug: s => s.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
+  camel: s => s.toLowerCase().replace(/[^a-z0-9]+(.)/g, (_, c) => c.toUpperCase()),
+  snake: s => s.toLowerCase().trim().replace(/[^a-z0-9]+/g, "_"),
+  kebab: s => s.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-"),
+  rot13: s => s.replace(/[a-zA-Z]/g, c => String.fromCharCode((c <= "Z" ? 90 : 122) >= (c = c.charCodeAt(0) + 13) ? c : c - 26)),
+  morse: s => s.toLowerCase().split("").map(c => c === " " ? "/" : MORSE[c] || "").filter(Boolean).join(" "),
+  unmorse: s => s.split(" ").map(c => c === "/" ? " " : UNMORSE[c] || "").join(""),
+  binary: s => [...s].map(c => c.charCodeAt(0).toString(2).padStart(8, "0")).join(" "),
+  unbinary: s => s.split(/\s+/).map(b => String.fromCharCode(parseInt(b, 2))).join(""),
+  hex: s => [...s].map(c => c.charCodeAt(0).toString(16).padStart(2, "0")).join(" "),
+  urlenc: s => encodeURIComponent(s), urldec: s => decodeURIComponent(s),
+  htmlesc: s => s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])),
+  leet: s => s.replace(/[aeiolt]/gi, c => ({ a: 4, e: 3, i: 1, o: 0, l: 1, t: 7 }[c.toLowerCase()])),
+  mock: s => [...s.toLowerCase()].map((c, i) => i % 2 ? c.toUpperCase() : c).join(""),
+  shuffle: s => s.split(/\s+/).sort(() => Math.random() - .5).join(" "),
+  sortw: s => s.split(/\s+/).sort((a, b) => a.localeCompare(b)).join(" "),
+  dedupe: s => [...new Set(s.split(/\s+/))].join(" "),
+  palin: s => { const t = s.toLowerCase().replace(/[^a-z0-9]/g, ""); return t && t === [...t].reverse().join("") ? "✅ Palindrome" : "❌ Not a palindrome"; },
+  vowels: s => `${(s.match(/[aeiou]/gi) || []).length} vowels · ${(s.match(/[b-df-hj-np-tv-z]/gi) || []).length} consonants`,
+  count: s => `${s.length} chars · ${s.trim().split(/\s+/).length} words · ${s.split(/[.!?]+/).filter(x => x.trim()).length} sentences`,
+  base64: s => btoa(unescape(encodeURIComponent(s))),
+  unbase64: s => { try { return decodeURIComponent(escape(atob(s))); } catch { return "That isn't valid base64."; } }
+};
+Object.entries(TX).forEach(([k, f]) => def(k === "base64" || k === "unbase64" ? "Dev" : "Text", k, k + " <text>", a => a ? f(a) : "Usage: " + k + " your text", 1));
+def("Text", "lorem", "lorem 3 (sentences)", a => { const w = "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua".split(" "); return Array.from({ length: clamp(nums(a)[0] || 2, 1, 20) }, () => { const s = Array.from({ length: 8 + Math.floor(Math.random() * 6) }, () => pick(w)).join(" "); return s[0].toUpperCase() + s.slice(1) + "."; }).join(" "); });
+
+// ---- DEV
+def("Dev", "uuid", "Random UUID", () => crypto.randomUUID());
+def("Dev", "password", "password 20", a => { const n = clamp(nums(a)[0] || 16, 8, 64), cs = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$%&*?"; return [...crypto.getRandomValues(new Uint32Array(n))].map(v => cs[v % cs.length]).join(""); });
+["sha1", "sha256", "sha512"].forEach(k => def("Dev", k, k + " <text>", a => a ? hash(k.replace("sha", "SHA-"), a) : "Usage: " + k + " text", 1));
+def("Dev", "json", "Pretty-print / validate JSON", a => { try { return JSON.stringify(JSON.parse(a), null, 2); } catch (e) { return "❌ Invalid JSON: " + e.message; } }, 1);
+def("Dev", "minify", "Minify JSON", a => { try { return JSON.stringify(JSON.parse(a)); } catch (e) { return "❌ Invalid JSON: " + e.message; } }, 1);
+def("Dev", "regex", "regex /\\d+/g text 123 456", a => { const m = a.match(/^\/(.+)\/([gimsuy]*)\s+([\s\S]+)$/); if (!m) return "Usage: regex /pattern/flags text"; try { const r = m[3].match(new RegExp(m[1], m[2])); return r ? `✅ ${r.length} match(es): ${r.slice(0, 10).join(" | ")}` : "No match."; } catch (e) { return "❌ " + e.message; } }, 1);
+def("Dev", "ts", "ts 1700000000 | ts 2026-01-01", a => { if (!a) return "Now: " + Math.floor(Date.now() / 1000) + " (" + new Date().toISOString() + ")"; const d = /^\d{9,13}$/.test(a) ? new Date(a.length > 10 ? +a : a * 1000) : new Date(a); return isNaN(d) ? "Couldn't parse that." : `🕒 ${d.toISOString()} · epoch ${Math.floor(d / 1000)}`; });
+def("Dev", "rgb", "rgb #c084fc → rgb/hsl", a => { const m = a.replace("#", "").match(/^([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i); if (!m) return "Usage: rgb #c084fc"; const [r, g, b] = m.slice(1).map(x => parseInt(x, 16)), mx = Math.max(r, g, b) / 255, mn = Math.min(r, g, b) / 255, l = (mx + mn) / 2, d = mx - mn; let h = 0; if (d) { const R = r / 255, G = g / 255, B = b / 255; h = mx === R ? ((G - B) / d) % 6 : mx === G ? (B - R) / d + 2 : (R - G) / d + 4; h = Math.round(h * 60); if (h < 0) h += 360; } const s = d ? d / (1 - Math.abs(2 * l - 1)) : 0; return `🎨 rgb(${r}, ${g}, ${b}) · hsl(${h}, ${Math.round(s * 100)}%, ${Math.round(l * 100)}%)`; }, 1);
+def("Dev", "jwt", "Decode a JWT", a => { try { const [h, p] = a.split("."); const d = x => JSON.parse(decodeURIComponent(escape(atob(x.replace(/-/g, "+").replace(/_/g, "/"))))); return "🔑 " + JSON.stringify({ header: d(h), payload: d(p) }, null, 2); } catch { return "❌ Not a valid JWT."; } }, 1);
+def("Dev", "urlparse", "Break a URL apart", a => { try { const u = new URL(a); return `🔗 ${u.protocol}//${u.host}\nPath: ${u.pathname}\nQuery: ${[...u.searchParams].map(([k, v]) => k + "=" + v).join(", ") || "—"}\nHash: ${u.hash || "—"}`; } catch { return "❌ Include https://"; } }, 1);
+def("Dev", "ascii", "ascii A | ascii 65", a => /^\d+$/.test(a) ? String.fromCharCode(+a) : `${a[0]} = ${a.charCodeAt(0)}`, 1);
+def("Dev", "randcolor", "Random neon color", () => { const h = Math.floor(rnd(250, 330)); return `🎨 hsl(${h}, 90%, 65%)`; });
+def("Dev", "bytes", "bytes 1048576 → human size", a => { let n = nums(a)[0]; if (n == null) return "Usage: bytes 1048576"; const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (n >= 1024 && i < 4) { n /= 1024; i++; } return n.toFixed(2) + " " + u[i]; }, 1);
+
+// ---- FUN
+const BALL = ["It is certain.", "Without a doubt.", "Yes, definitely.", "Most likely.", "Ask again later.", "Cannot predict now.", "Don't count on it.", "My sources say no.", "Very doubtful."];
+const RIDDLES = [["What has keys but can't open locks?", "A keyboard."], ["What gets wetter the more it dries?", "A towel."], ["What has a head and a tail but no body?", "A coin."], ["What can you catch but not throw?", "A cold."]];
+const WYR = ["fly or be invisible?", "never need sleep or never need food?", "rewind time or pause time?", "know every language or play every instrument?"];
+const FORT = ["A pleasant surprise is waiting for you.", "Your next idea will be a good one.", "Someone is thinking of you.", "Bold moves will be rewarded."];
+def("Fun", "joke", "Programmer joke", () => pick(["Why do programmers prefer dark mode? Because light attracts bugs.", "There are 10 kinds of people: those who get binary and those who don't.", "A SQL query walks into a bar, walks up to two tables and asks: can I join you?", "I would tell you a UDP joke, but you might not get it."]));
+def("Fun", "flip", "Flip a coin", () => "🪙 " + pick(["Heads", "Tails"]));
+def("Fun", "coin", "Flip a coin", () => "🪙 " + pick(["Heads", "Tails"]));
+def("Fun", "roll", "roll 2d6", a => { const m = a.match(/(\d*)d(\d+)/i); const c = clamp(+(m?.[1]) || 1, 1, 50), s = Math.max(2, +(m?.[2]) || 6), r = Array.from({ length: c }, () => 1 + Math.floor(Math.random() * s)); return "🎲 " + r.join(" + ") + (c > 1 ? " = " + r.reduce((x, y) => x + y) : ""); });
+def("Fun", "random", "random 1 to 100", a => { const [x = 1, y = 100] = nums(a); return String(Math.min(x, y) + Math.floor(Math.random() * (Math.abs(y - x) + 1))); });
+def("Fun", "pick", "pick pizza, tacos, sushi", a => a.includes(",") ? "🎯 " + pick(a.split(",")).trim() : "Give me options separated by commas.", 1);
+def("Fun", "choose", "choose a, b, c", a => a.includes(",") ? "🎯 " + pick(a.split(",")).trim() : "Give me options separated by commas.", 1);
+def("Fun", "8ball", "Magic 8-ball", () => "🎱 " + pick(BALL));
+def("Fun", "rps", "rps rock|paper|scissors", a => { const o = ["rock", "paper", "scissors"], u = o.find(x => x.startsWith(a.toLowerCase())), c = pick(o); if (!u) return "Usage: rps rock"; const w = u === c ? "Tie!" : (u === "rock" && c === "scissors") || (u === "paper" && c === "rock") || (u === "scissors" && c === "paper") ? "You win!" : "I win!"; return `You: ${u} · Me: ${c} → ${w}`; }, 1);
+def("Fun", "fortune", "Fortune cookie", () => "🥠 " + pick(FORT));
+def("Fun", "riddle", "Random riddle", () => { const r = pick(RIDDLES); return `🧩 ${r[0]}\n(answer: ${r[1]})`; });
+def("Fun", "wyr", "Would you rather", () => "🤔 Would you rather " + pick(WYR));
+def("Fun", "dadjoke", "Dad joke (online)", async () => "👨 " + (await getJSON("https://icanhazdadjoke.com/", { headers: { Accept: "application/json" } })).joke);
+def("Fun", "catfact", "Cat fact (online)", async () => "🐱 " + (await getJSON("https://catfact.ninja/fact")).fact);
+def("Fun", "quote", "Random quote (online)", async () => { const d = await getJSON("https://dummyjson.com/quotes/random"); return `“${d.quote}” — ${d.author}`; });
+def("Fun", "advice", "Random advice (online)", async () => "💬 " + (await getJSON("https://api.adviceslip.com/advice")).slip.advice);
+def("Fun", "fact", "Random fact (online)", async () => "💡 " + (await getJSON("https://uselessfacts.jsph.pl/api/v2/facts/random?language=en")).text);
+def("Fun", "pokemon", "pokemon pikachu", async a => { const d = await getJSON("https://pokeapi.co/api/v2/pokemon/" + encodeURIComponent(a.toLowerCase())); return `⚡ ${d.name} #${d.id}\nType: ${d.types.map(t => t.type.name).join("/")}\nHeight ${d.height / 10} m · Weight ${d.weight / 10} kg`; }, 1);
+def("Fun", "party", "Confetti!", () => { const c = el("canvas", "position:fixed;inset:0;pointer-events:none;z-index:2147483645"); c.width = innerWidth; c.height = innerHeight; document.body.append(c); const g = c.getContext("2d"), ps = Array.from({ length: 180 }, () => ({ x: Math.random() * c.width, y: -20 - Math.random() * c.height * .5, vx: rnd(-2, 2), vy: rnd(2, 6), r: rnd(4, 9), h: rnd(250, 320), rot: Math.random() * 6 })); let n = 0; const run = () => { g.clearRect(0, 0, c.width, c.height); ps.forEach(p => { p.x += p.vx; p.y += p.vy; p.rot += .1; g.save(); g.translate(p.x, p.y); g.rotate(p.rot); g.fillStyle = `hsl(${p.h},90%,70%)`; g.fillRect(-p.r / 2, -p.r / 2, p.r, p.r * .6); g.restore(); }); if (++n < 260) requestAnimationFrame(run); else c.remove(); }; run(); sfx.chime(); return "🎉 Party!"; });
+let mx = null;
+def("Fun", "matrix", "Purple matrix rain (toggle)", () => { if (mx) { clearInterval(mx.i); mx.c.remove(); mx = null; return "Matrix off."; } const c = el("canvas", "position:fixed;inset:0;pointer-events:none;z-index:2147483644;opacity:.55"); c.width = innerWidth; c.height = innerHeight; document.body.append(c); const g = c.getContext("2d"), y = Array(Math.floor(c.width / 16)).fill(0); mx = { c, i: setInterval(() => { g.fillStyle = "rgba(5,1,15,.12)"; g.fillRect(0, 0, c.width, c.height); g.fillStyle = "#c084fc"; g.font = "15px monospace"; y.forEach((v, i) => { g.fillText(String.fromCharCode(0x30A0 + Math.random() * 96), i * 16, v); y[i] = v > c.height && Math.random() > .975 ? 0 : v + 16; }); }, 50) }; return "🟣 Matrix on (run again to stop)."; });
+def("Fun", "credits", "Roll the credits", () => { if (introOn) return "Already rolling."; introOn = true; intro("credits").then(() => introOn = false); return "🎞 Rolling credits…"; });
+def("Fun", "rage", "RAGE MODE — 0 ms, everything racing", a => setRage(a === "off" ? false : a === "on" ? true : !mem.rage));
+
+// ---- INFO
+def("Info", "weather", "weather in Memphis", async a => { a = a.replace(/^(in|for|at)\s+/i, ""); const g = await geo(a), w = (await getJSON(`https://api.open-meteo.com/v1/forecast?latitude=${g.latitude}&longitude=${g.longitude}&current=temperature_2m,wind_speed_10m&temperature_unit=fahrenheit&wind_speed_unit=mph`)).current; return `${g.name}${g.admin1 ? ", " + g.admin1 : ""}: ${w.temperature_2m}°F, wind ${w.wind_speed_10m} mph.`; }, 1);
+def("Info", "define", "define serendipity", async a => { const w = a.split(/\s+/)[0]; try { const d = (await getJSON("https://api.dictionaryapi.dev/api/v2/entries/en/" + encodeURIComponent(w)))[0]; return `${w} (${d.meanings[0].partOfSpeech}): ${d.meanings[0].definitions[0].definition}`; } catch { return `No definition found for "${w}".`; } }, 1);
+def("Info", "wiki", "wiki Nikola Tesla", a => lookup(a.toLowerCase()), 1);
+def("Info", "country", "country japan", async a => { const d = (await getJSON("https://restcountries.com/v3.1/name/" + encodeURIComponent(a) + "?fields=name,capital,population,region,currencies,languages"))[0]; return `🌍 ${d.name.common}\nCapital: ${(d.capital || []).join(", ")}\nRegion: ${d.region}\nPopulation: ${d.population.toLocaleString()}\nCurrency: ${Object.values(d.currencies || {}).map(c => c.name).join(", ")}\nLanguages: ${Object.values(d.languages || {}).join(", ")}`; }, 1);
+def("Info", "crypto", "crypto bitcoin", async a => { const id = (a || "bitcoin").toLowerCase(), d = await getJSON(`https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(id)}&vs_currencies=usd&include_24hr_change=true`); return d[id] ? `🪙 ${id}: $${d[id].usd.toLocaleString()} (${d[id].usd_24h_change.toFixed(2)}% 24h)` : "Coin not found (use the full name, like ethereum)."; });
+def("Info", "rhyme", "rhyme orange", async a => "🎵 " + ((await getJSON("https://api.datamuse.com/words?rel_rhy=" + encodeURIComponent(a) + "&max=12")).map(x => x.word).join(", ") || "none found"), 1);
+def("Info", "synonym", "synonym happy", async a => "📚 " + ((await getJSON("https://api.datamuse.com/words?rel_syn=" + encodeURIComponent(a) + "&max=12")).map(x => x.word).join(", ") || "none found"), 1);
+def("Info", "translate", "translate es hello", async a => { const m = a.match(/^([a-z]{2})\s+(.+)/i); if (!m) return "Usage: translate es hello world"; return "🌐 " + (await getJSON(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(m[2])}&langpair=en|${m[1]}`)).responseData.translatedText; }, 1);
+def("Info", "sun", "sun Memphis (sunrise/sunset)", async a => { const g = await geo(a), d = (await getJSON(`https://api.open-meteo.com/v1/forecast?latitude=${g.latitude}&longitude=${g.longitude}&daily=sunrise,sunset&timezone=auto&forecast_days=1`)).daily; return `🌅 ${g.name}: sunrise ${d.sunrise[0].slice(11)} · sunset ${d.sunset[0].slice(11)}`; }, 1);
+def("Info", "currency", "currency 10 usd to eur", async a => { const m = a.toLowerCase().match(/^([\d.]+)\s*([a-z]{3})\s*(?:to|in)\s*([a-z]{3})$/); if (!m) return "Usage: currency 10 usd to eur"; const d = await getJSON(`https://api.frankfurter.app/latest?amount=${m[1]}&from=${m[2].toUpperCase()}&to=${m[3].toUpperCase()}`); return `${m[1]} ${m[2].toUpperCase()} = ${fmt(d.rates[m[3].toUpperCase()])} ${m[3].toUpperCase()} (live)`; }, 1);
+
+// ================= BRAIN: REPLY =================
+const talk = [
+  [/^(hi|hello|hey|yo|sup)\b/, () => pick(["Hey" + (mem.name ? " " + mem.name : "") + "! Press F to scan the screen.", "Hello! Ask me anything."])],
+  [/^how are you/, () => mem.rage ? "FURIOUSLY ready." : "Running at full power."],
+  [/^(who are you|what('s| is) your name)/, () => "I'm Khi's Utility's. Press F and I'll read your screen."],
+  [/^(thanks|thank you|thx)/, () => "Anytime."],
+  [/what time is it|^(what('s| is) )?the time$/, () => "It's " + new Date().toLocaleTimeString()],
+  [/what('s| is) (today'?s? |the )?date|what day is it/, () => "Today is " + new Date().toLocaleDateString(undefined, { dateStyle: "full" })]];
+const helpAll = () => { const by = {}; Object.values(C).forEach(c => (by[c.cat] = by[c.cat] || []).push(c.key)); return `🧰 ${Object.keys(C).length} commands — open a category in the sidebar or type:\n` + Object.entries(by).map(([k, v]) => `• ${k}: ${v.join(" · ")}`).join("\n") + "\n\nNatural: 15% of 240 · 5 miles to km · 10 usd to eur · who was Tesla · what does ubiquitous mean\nMemory: my name is … · remember that X is Y · forget X · timer 30 · clear · unload"; };
+async function lookupWiki(topic) {
+  const s = await getJSON(`https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(topic)}&format=json&origin=*&srlimit=1`);
+  const title = s.query.search[0]?.title; if (!title) throw 0;
+  const d = await getJSON(`https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title)}`);
+  return d.extract.split(/(?<=[.!?])\s/).slice(0, 3).join(" ") + `\n(Wikipedia: ${title})`;
+}
+async function lookupDDG(topic) {
+  const d = await getJSON("https://api.duckduckgo.com/?q=" + encodeURIComponent(topic) + "&format=json&no_html=1&skip_disambig=1&origin=*");
+  const t = d.Answer || d.AbstractText || d.Definition; if (!t) throw 0;
+  return String(t) + (d.AbstractSource ? `\n(${d.AbstractSource})` : "");
+}
+async function lookup(topic) {
+  if (mem.cache[topic]) return mem.cache[topic];
+  const ans = await (mem.rage ? Promise.any([lookupDDG(topic), lookupWiki(topic)]) : lookupDDG(topic).catch(() => lookupWiki(topic)));
+  const keys = Object.keys(mem.cache); if (keys.length > 200) delete mem.cache[keys[0]];
+  mem.cache[topic] = ans; save(); return ans;
+}
+async function reply(input) {
+  const raw = input.trim(), q = raw.toLowerCase().replace(/[?!.]+$/, "").trim(); let m;
+  if ((m = raw.match(/^my name is (.+)/i))) { mem.name = m[1]; save(); return `Nice to meet you, ${m[1]}.`; }
+  if (/what('s| is) my name/.test(q)) return mem.name ? `Your name is ${mem.name}.` : "Tell me with: my name is ...";
+  if ((m = raw.match(/^remember (?:that )?(.+?) (?:is|are|=) (.+)/i))) { mem.facts[m[1].toLowerCase()] = m[2]; save(); return "Got it. I'll remember that."; }
+  if (q === "forget everything") { mem = { ...mem, name: null, facts: {}, cache: {} }; save(); return "Memory wiped."; }
+  if ((m = q.match(/^forget (.+)/))) { delete mem.facts[m[1]]; delete mem.cache[m[1]]; save(); return `Forgot "${m[1]}".`; }
+  if (q === "help" || q === "commands") return helpAll();
+  if (q === "clear") { log.replaceChildren(); return "Chat cleared."; }
+  if (q === "unload") { setTimeout(() => window.__khiOff(), 300); return "Unloading…"; }
+  if ((m = q.match(/^timer\s+(\d+)\s*(s|sec|m|min)?/))) { const sec = +m[1] * (/^m/.test(m[2] || "") ? 60 : 1); setTimeout(() => { sfx.chime(); add(`⏰ Timer done (${m[1]}${m[2] || "s"}).`, false); say("Timer done"); }, sec * 1000); return `⏱ Timer set for ${sec}s.`; }
+  const sp = raw.search(/\s/), cmd = (sp < 0 ? raw : raw.slice(0, sp)).toLowerCase();
+  if (C[cmd]) { try { return await C[cmd].run(sp < 0 ? "" : raw.slice(sp + 1).trim()); } catch (e) { return "⚠ " + (e && e.message || "that failed (network or permission)"); } }
+  const fkey = q.replace(/^(what|who) (is|are|was) /, "").replace(/^(tell me about|the) /, "");
+  if (mem.facts[fkey]) return `${fkey} is ${mem.facts[fkey]}.`;
+  for (const [re, fn] of talk) if (re.test(q)) return fn();
+  const c = calc(q); if (c !== null) return c;
+  if ((m = q.match(/^(?:convert\s+)?(-?[\d.]+)\s*([a-z°]+)\s*(?:to|in|into)\s*([a-z°]+)$/))) {
+    const v = parseFloat(m[1]), a = m[2].replace("°", ""), b = m[3].replace("°", ""), r = conv(v, a, b);
+    if (r !== null) return `${fmt(v)} ${a} = ${fmt(r)} ${b}`;
+    if (a.length === 3 && b.length === 3) { try { const d = await getJSON(`https://api.frankfurter.app/latest?amount=${v}&from=${a.toUpperCase()}&to=${b.toUpperCase()}`); return `${fmt(v)} ${a.toUpperCase()} = ${fmt(d.rates[b.toUpperCase()])} ${b.toUpperCase()} (live rate)`; } catch {} }
+  }
+  if ((m = q.match(/^what does (\w+) mean/))) return C.define.run(m[1]);
+  if ((m = q.match(/weather (?:in|for|at) (.+)/))) return C.weather.run(m[1]);
+  const topic = q.replace(/^(who|what|where|when|why|how)\s+(is|are|was|were|did|does|do)\s+(a |an |the )?/, "").replace(/^(tell me about|explain|search|look up|wiki)\s+/, "");
+  try { return await lookup(topic); } catch { return `Couldn't find that. Teach me: remember that ${topic} is ...`; }
+}
+
+// ================= SCREEN READING =================
+function readDOM(scope = document.body, vp = true) {
+  const blocks = new Map();
+  const w = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT, { acceptNode(n) {
+    const p = n.parentElement;
+    if (!p || p.closest("#khi-root") || /^(SCRIPT|STYLE|NOSCRIPT)$/.test(p.tagName) || !n.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+    const r = p.getBoundingClientRect(); if (r.width < 1 || r.height < 1) return NodeFilter.FILTER_REJECT;
+    if (vp && (r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth)) return NodeFilter.FILTER_REJECT;
+    const cs = getComputedStyle(p); if (cs.visibility === "hidden" || +cs.opacity === 0) return NodeFilter.FILTER_REJECT;
+    return NodeFilter.FILTER_ACCEPT; } });
+  while (w.nextNode()) { const n = w.currentNode, b = n.parentElement.closest("p,li,h1,h2,h3,h4,h5,h6,td,th,label,div,section,article") || scope; blocks.set(b, (blocks.get(b) || "") + " " + n.nodeValue); }
+  return [...blocks.values()].map(s => s.replace(/\s+/g, " ").trim()).filter(Boolean);
+}
+async function analyze(lines) {
+  const out = [], seen = new Set(), cap = mem.rage ? 20 : 8;
+  for (const line of lines) {
+    if (line.length < 4 || line.length > 500) continue;
+    for (const s of line.split(/(?<=[?.!])\s+/)) {
+      if (out.length >= cap) return out;
+      const t = s.trim(); if (t.length < 4 || seen.has(t)) continue; seen.add(t);
+      const mm = t.match(/\(?\d[\d.,]*\)?(?:\s*[-+*/×÷^x%]\s*\(?\d[\d.,]*\)?)+/);
+      if (mm && !/\d+-\d+-\d+/.test(mm[0])) { const r = calc(mm[0].replace(/,/g, "")); if (r !== null) { out.push(`🧮 ${mm[0].trim()} = ${r}`); continue; } }
+      if (/\?$/.test(t) || /^(who|what|where|when|why|how|define|convert)\b/i.test(t)) out.push(`❓ ${t}\n💡 ${await reply(t)}`);
+    }
+  }
+  return out;
+}
+async function capture() {
+  const st = await navigator.mediaDevices.getDisplayMedia({ video: true, preferCurrentTab: true });
+  const v = document.createElement("video"); v.srcObject = st; v.muted = true; await v.play(); await sleep(450);
+  const c = document.createElement("canvas"); c.width = v.videoWidth; c.height = v.videoHeight; c.getContext("2d").drawImage(v, 0, 0);
+  st.getTracks().forEach(t => t.stop()); return c;
+}
+function flash() { const f = el("div", "position:fixed;inset:0;background:#fff;z-index:2147483647;pointer-events:none"); document.body.append(f); f.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 480, easing: "ease-out" }).onfinish = () => f.remove(); }
+let busy = false;
+async function snap(mode, scope) {
+  if (busy) return; busy = true; flash(); sfx.shutter(); setTimeout(sfx.scan, 160);
+  const w = add("📸 Scanning…", false);
+  try {
+    let lines;
+    if (mode === "ocr") {
+      const c = await capture();
+      if (!window.Tesseract) await new Promise((ok, no) => { const s = document.createElement("script"); s.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"; s.onload = ok; s.onerror = no; document.head.append(s); });
+      lines = (await Tesseract.recognize(c, "eng")).data.text.split(/\n+/).map(s => s.trim()).filter(Boolean);
+    } else if (scope) {
+      lines = readDOM(scope, false);
+      if (!lines.length) { const a = scope.alt || scope.value || scope.getAttribute?.("aria-label") || scope.title; if (a) lines = [a]; }
+    } else { const sel = String(getSelection()).trim(); lines = sel ? sel.split(/\n+/).map(s => s.trim()).filter(Boolean) : readDOM(); }
+    const res = await analyze(lines);
+    if (res.length) { w.textContent = `📸 Found ${res.length}:\n\n` + res.join("\n\n"); sfx.chime(); say(res.join(". ")); }
+    else {
+      const topic = scope ? lines.join(" ").slice(0, 90) : (document.querySelector("h1")?.innerText || document.title || "").trim();
+      let extra = ""; if (topic) extra = `\n\n📖 Topic — ${topic}:\n` + await reply("tell me about " + topic);
+      w.textContent = "📸 No direct questions or math on screen." + extra + "\n\nOn screen: " + lines.slice(0, 3).map(s => s.slice(0, 70)).join(" | "); sfx.msg();
+    }
+  } catch (e) { w.textContent = "Scan failed: " + (e?.message || "cancelled or blocked"); sfx.err(); }
+  busy = false; log.scrollTop = log.scrollHeight;
+}
+let picking = false, hot = null;
+function stopPick() { picking = false; document.body.style.cursor = ""; if (hot) { hot.style.outline = hot.__o || ""; hot = null; } }
+function startPick() { picking = true; document.body.style.cursor = "crosshair"; add("🎯 Target mode: click anything on the page to read it. Esc cancels.", false); }
+on(document, "mousemove", e => { if (!picking) return; const t = e.target; if (t.closest("#khi-root") || t === hot) return; if (hot) hot.style.outline = hot.__o || ""; hot = t; t.__o = t.style.outline; t.style.outline = "2px solid " + theme().a; }, true);
+on(document, "click", e => { if (!picking || e.target.closest("#khi-root")) return; e.preventDefault(); e.stopPropagation(); const t = e.target; stopPick(); snap("dom", t); }, true);
+async function eyedrop() {
+  if (!window.EyeDropper) { add("Eyedropper needs Chrome or Edge.", false); return sfx.err(); }
+  try { const { sRGBHex } = await new EyeDropper().open(); await copy(sRGBHex); const d = add(`💧 ${sRGBHex} (copied)`, false); d.style.borderLeft = `10px solid ${sRGBHex}`; sfx.chime(); } catch {}
+}
+async function saveShot() {
+  try { const c = await capture(); flash(); sfx.shutter(); const a = document.createElement("a"); a.href = c.toDataURL("image/png"); a.download = "khi-shot-" + Date.now() + ".png"; a.click(); add("🖼 Screenshot saved.", false); }
+  catch { add("Screenshot cancelled.", false); sfx.err(); }
+}
+function mic() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { add("Mic input needs Chrome, Edge or Safari.", false); return sfx.err(); }
+  const r = new SR(); r.lang = "en-US"; add("🎤 Listening…", false);
+  r.onresult = e => send(e.results[0][0].transcript); r.onerror = () => { add("Mic error or permission denied.", false); sfx.err(); }; r.start();
+}
+
+// ================= RAGE / SPEED =================
+function setRage(on) {
+  mem.rage = on; save(); paint(); updStats();
+  if (on) { sfx.riser(1.2); setTimeout(sfx.boom, 1000); root.animate(Array.from({ length: 12 }, () => ({ transform: `translate(${rnd(-8, 8)}px,${rnd(-8, 8)}px)` })).concat([{ transform: "none" }]), { duration: 500 }); }
+  else sfx.close();
+  return on ? "😡 RAGE MODE ENGAGED. 0 ms delay, every search engine racing in parallel, bigger scans. Type rage again to calm down." : "😌 Rage off. Back to normal.";
+}
+async function countdown(w, d) { const end = ms() + d * 1000; while (ms() < end) { w.textContent = `🤔 thinking… ${((end - ms()) / 1000).toFixed(1)}s`; await sleep(100); } }
+
+// ================= UI =================
+const theme = () => mem.rage ? THEMES[3] : THEMES[mem.theme % 3];
+const [px, py] = mem.pos || [Math.max(0, (innerWidth - Math.min(780, innerWidth * .96)) / 2), Math.max(0, (innerHeight - Math.min(600, innerHeight * .92)) / 2)];
+const root = el("div", `position:fixed;left:${px}px;top:${py}px;width:min(780px,96vw);height:min(600px,92vh);z-index:2147483646;display:none;background:var(--bg);color:#efe9ff;border:1px solid var(--line);border-radius:18px;font:13px/1.4 'Trebuchet MS',Verdana,sans-serif;box-shadow:0 18px 60px rgba(0,0,0,.6),0 0 40px rgba(124,58,237,.2);backdrop-filter:blur(14px);overflow:hidden`);
+root.id = "khi-root";
+const paint = () => { const t = theme(); ["a", "bg", "b2", "line"].forEach(k => root.style.setProperty("--" + k, t[k])); };
+const btn = (label, title, fn, css = "") => {
+  const b = el("button", "border:1px solid var(--line);background:var(--b2);color:#efe9ff;border-radius:9px;padding:6px 9px;font:12px 'Trebuchet MS',sans-serif;cursor:pointer;transition:transform .12s,border-color .12s;" + css, label);
+  b.title = title || ""; b.dataset.s = "1";
+  b.onmouseenter = () => { b.style.borderColor = "var(--a)"; b.style.transform = "translateY(-1px)"; };
+  b.onmouseleave = () => { b.style.borderColor = ""; b.style.transform = ""; if (!b.style.borderColor) b.style.borderColor = "var(--line)"; };
+  b.onclick = e => { sfx.click(); fn(e); }; return b;
+};
+// sidebar
+const CATS = [["MAIN", [["Home", "🏠"], ["Scan", "📸"]]], ["TOOLKIT", [["Network", "🌐"], ["Math", "🧮"], ["Text", "🔤"], ["Dev", "💻"], ["Page", "📄"], ["System", "🖥"]]], ["EXTRAS", [["Fun", "🎮"], ["Info", "🔎"], ["Settings", "⚙️"]]]];
+const side = el("div", "width:150px;flex:none;border-right:1px solid var(--line);background:rgba(0,0,0,.25);padding:14px 10px;display:flex;flex-direction:column;gap:4px;overflow:auto");
+side.append(el("div", "font-weight:900;letter-spacing:.14em;font-size:11px;color:var(--a);margin-bottom:8px", "KHI'S UTILITY'S"));
+const navBtns = {};
+CATS.forEach(([grp, items]) => {
+  side.append(el("div", "font-size:10px;color:#8c7cb5;margin:10px 0 2px 4px;letter-spacing:.1em", grp));
+  items.forEach(([n, ic]) => { const b = btn(`${ic}  ${n}`, n, () => showCat(n), "text-align:left;border-color:transparent;background:transparent;width:100%;padding:8px 9px"); b.onmouseleave = () => { b.style.transform = ""; b.style.borderColor = "transparent"; }; navBtns[n] = b; side.append(b); });
+});
+const mainCol = el("div", "flex:1;min-width:0;display:flex;flex-direction:column");
+const head = el("div", "padding:10px 14px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;cursor:grab;touch-action:none;user-select:none");
+const ttl = el("div"); const crumb = el("div", "font-size:11px;color:#9a8bbf", "Pages / Home"); const badge = el("span", "margin-left:8px;color:#ff5a5a;font-weight:900;display:none", "● RAGE");
+const ttlMain = el("div", "font-weight:800;font-size:16px;color:var(--a)", "Dashboard"); ttlMain.append(badge); ttl.append(crumb, ttlMain);
+const hb = el("div", "display:flex;gap:6px");
+let introOn = false, shown = false;
+hb.append(btn("🎬", "Replay intro", () => { if (introOn) return; introOn = true; intro("replay").then(() => introOn = false); }, "padding:3px 8px"), btn("×", "Hide (RightShift)", () => toggleUI(), "padding:3px 9px;font-size:16px"));
+head.append(ttl, hb);
+// stat cards
+const stats = el("div", "display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:10px 12px 0");
+const stat = (label, cb) => { const c = el("div", "border:1px solid var(--line);background:var(--b2);border-radius:12px;padding:8px 10px;cursor:" + (cb ? "pointer" : "default")); const v = el("div", "font-size:17px;font-weight:800", "—"); c.append(el("div", "font-size:10px;color:#9a8bbf;letter-spacing:.06em", label), v); if (cb) c.onclick = () => { sfx.click(); cb(); }; stats.append(c); return v; };
+const stClock = stat("TIME"), stPing = stat("PING (click)", () => updPing()), stFps = stat("FPS"), stMode = stat("MODE", () => showCat("Settings"));
+const updStats = () => { stMode.textContent = mem.rage ? "RAGE · 0s" : (mem.slow ? "Slow · " : "Fast · ") + mem.delay + "s"; stMode.style.color = mem.rage ? "#ff5a5a" : ""; badge.style.display = mem.rage ? "inline" : "none"; };
+const updPing = async () => { stPing.textContent = "…"; try { stPing.textContent = Math.round(await pingOnce()) + " ms"; } catch { stPing.textContent = "offline"; } };
+// drawer / log / input
+const drawer = el("div", "display:flex;flex-wrap:wrap;gap:6px;padding:10px 12px;border-bottom:1px solid var(--line);max-height:36%;overflow:auto;align-content:flex-start");
+const log = el("div", "flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:8px");
+const form = el("form", "display:flex;gap:6px;padding:10px;border-top:1px solid var(--line)");
+const input = el("input", "flex:1;padding:9px 11px;border-radius:9px;border:1px solid var(--line);background:var(--b2);color:#efe9ff;font:inherit;outline:none");
+input.placeholder = "Ask anything…"; input.onfocus = () => input.style.borderColor = "var(--a)"; input.onblur = () => input.style.borderColor = "var(--line)";
+["keydown", "keyup", "keypress"].forEach(ev => input.addEventListener(ev, e => e.stopPropagation()));
+const sendBtn = btn("Send", "Send", () => {}, "background:var(--a);color:#150826;border:0;padding:0 18px;font-weight:700"); sendBtn.type = "submit";
+form.append(input, sendBtn);
+mainCol.append(head, stats, drawer, log, form); root.append(side, mainCol); paint();
+document.body.append(root);
+
+const add = (text, me) => {
+  const d = el("div", `max-width:90%;padding:8px 12px;border-radius:12px;white-space:pre-wrap;word-wrap:break-word;align-self:${me ? "flex-end" : "flex-start"};background:${me ? "var(--a)" : "var(--b2)"};color:${me ? "#150826" : "#efe9ff"};user-select:text`, text);
+  log.append(d); d.animate([{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "none" }], { duration: 200 });
+  log.scrollTop = log.scrollHeight; if (!me && text !== "…" && !text.startsWith("📸 Scanning")) sfx.msg(); return d;
+};
+async function send(text) {
+  add(text, true); sfx.tick(); const w = add("…", false), t0 = ms(), d = mem.rage ? 0 : mem.delay; let a;
+  try { [a] = await Promise.all([reply(text), d > 0 ? countdown(w, d) : 0]); } catch (e) { a = "Something broke: " + e.message; sfx.err(); }
+  w.textContent = a + (mem.rage ? `\n⏱ ${Math.round(ms() - t0)} ms` : ""); sfx.msg(); say(a); log.scrollTop = log.scrollHeight;
+  console.log("You:", text, "\nAI:", a);
+}
+form.onsubmit = e => { e.preventDefault(); const t = input.value.trim(); if (t) { input.value = ""; send(t); } };
+
+function runFeature(c) { if (c.need) { input.value = c.key + " "; input.focus(); add(`✍️ ${c.desc} — finish typing and press Enter.`, false); } else send(c.key); }
+function card(title) { const c = el("div", "flex:1 1 230px;border:1px solid var(--line);background:var(--b2);border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:8px"); c.append(el("div", "font-weight:800;color:var(--a)", title)); drawer.append(c); return c; }
+function renderSettings() {
+  const sp = card("⏱ Answer speed"), tabs = el("div", "display:flex;gap:6px"), sl = el("input", "width:100%"), lab = el("div", "font-size:12px;color:#b9a9e0");
+  sl.type = "range"; let t1, t2;
+  const sync = () => { lab.textContent = `${(+sl.value).toFixed(mem.slow ? 0 : 1)}s delay${mem.rage ? "  (Rage overrides → 0s)" : ""}`; t1.style.borderColor = mem.slow ? "var(--line)" : "var(--a)"; t2.style.borderColor = mem.slow ? "var(--a)" : "var(--line)"; };
+  const setTab = slow => { mem.slow = slow; if (slow) { sl.min = 4; sl.max = 20; sl.step = 1; mem.delay = clamp(mem.delay, 4, 20); } else { sl.min = 0; sl.max = 3; sl.step = .1; mem.delay = clamp(mem.delay, 0, 3); } sl.value = mem.delay; save(); sync(); updStats(); };
+  t1 = btn("⚡ Advanced 0–3s", "Fast answers", () => setTab(false)); t2 = btn("🐢 Slow 4–20s", "Slower answers with a thinking countdown", () => setTab(true));
+  tabs.append(t1, t2); sl.oninput = () => { mem.delay = +sl.value; save(); sync(); updStats(); }; sp.append(tabs, sl, lab); setTab(mem.slow);
+  const g = card("🎛 Controls");
+  const row = el("div", "display:flex;flex-wrap:wrap;gap:6px");
+  const rb = btn(mem.rage ? "😡 Rage: ON" : "😡 Rage: off", "Serious mode — 0 s answers, parallel engines", () => { add(setRage(!mem.rage), false); rb.textContent = mem.rage ? "😡 Rage: ON" : "😡 Rage: off"; sync(); });
+  const vb = btn(mem.voice ? "🔊 Voice on" : "🔇 Voice off", "Read answers aloud", () => { mem.voice = !mem.voice; save(); vb.textContent = mem.voice ? "🔊 Voice on" : "🔇 Voice off"; if (!mem.voice) speechSynthesis.cancel(); });
+  const tb = btn("🎨 Theme: " + THEMES[mem.theme % 3].n, "Cycle themes", () => { mem.theme = (mem.theme + 1) % 3; save(); paint(); tb.textContent = "🎨 Theme: " + THEMES[mem.theme].n; });
+  row.append(rb, vb, tb); g.append(row);
+  const vl = el("div", "font-size:12px;color:#b9a9e0", "Volume"), vs = el("input", "width:100%"); vs.type = "range"; vs.min = 0; vs.max = 1; vs.step = .05; vs.value = mem.vol; vs.oninput = () => { mem.vol = +vs.value; master.gain.value = mem.vol; save(); }; g.append(vl, vs);
+  const d = card("🧯 Danger zone"), row2 = el("div", "display:flex;flex-wrap:wrap;gap:6px");
+  row2.append(btn("🗑 Wipe memory", "Forget everything", () => send("forget everything")), btn("⏏ Unload", "Remove Khi's Utility's", () => window.__khiOff())); d.append(row2);
+}
+function showCat(n) {
+  sfx.open(); drawer.replaceChildren(); crumb.textContent = "Pages / " + n; ttlMain.firstChild.textContent = n === "Home" ? "Dashboard" : n;
+  Object.entries(navBtns).forEach(([k, b]) => { b.style.background = k === n ? "var(--b2)" : "transparent"; b.style.borderColor = k === n ? "var(--a)" : "transparent"; });
+  if (n === "Home") {
+    const w = card(`Welcome back${mem.name ? ", " + mem.name : ""}`);
+    w.append(el("div", "font-size:12px;color:#b9a9e0", `Glad to see you again! ${Object.keys(C).length}+ commands across 9 categories. Ask me anything, press F to scan, or pick a category on the left.`));
+    const r = el("div", "display:flex;flex-wrap:wrap;gap:6px"); [["📸 Scan", () => snap("dom")], ["😡 Rage", () => send("rage")], ["❓ Help", () => send("help")], ["🏓 Ping", () => send("ping")]].forEach(([l, f]) => r.append(btn(l, l, f))); w.append(r); return;
+  }
+  if (n === "Scan") { [["📸 Scan screen (F)", "Read the whole screen", () => snap("dom")], ["🎯 Target", "Click any element to read it", startPick], ["🔍 OCR (⇧F)", "Screenshot + read text from images", () => snap("ocr")], ["🎤 Mic", "Ask by voice", mic], ["💧 Eyedrop", "Pick any color", eyedrop], ["🖼 Save shot", "Save a screenshot", saveShot]].forEach(([l, t, f]) => drawer.append(btn(l, t, f, "padding:8px 12px"))); return; }
+  if (n === "Settings") return renderSettings();
+  Object.values(C).filter(c => c.cat === n).forEach(c => drawer.append(btn(c.key, c.desc, () => runFeature(c))));
+}
+let dragOff = 0;
+head.addEventListener("pointerdown", e => {
+  if (e.target.closest("button")) return;
+  const r = root.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top; head.setPointerCapture(e.pointerId); head.style.cursor = "grabbing";
+  const mv = ev => { const x = clamp(ev.clientX - dx, 0, innerWidth - root.offsetWidth), y = clamp(ev.clientY - dy, 0, innerHeight - root.offsetHeight); root.style.left = x + "px"; root.style.top = y + "px"; mem.pos = [x, y]; };
+  const up = () => { head.removeEventListener("pointermove", mv); head.removeEventListener("pointerup", up); head.style.cursor = "grab"; save(); };
+  head.addEventListener("pointermove", mv); head.addEventListener("pointerup", up);
+});
+function toggleUI() {
+  shown = !shown;
+  if (shown) { root.style.display = "flex"; root.animate([{ opacity: 0, transform: "scale(.92)" }, { opacity: 1, transform: "none" }], { duration: 220, easing: "ease-out" }); sfx.open(); }
+  else { sfx.close(); root.animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: "scale(.92)" }], { duration: 180 }).onfinish = () => { if (!shown) root.style.display = "none"; }; }
+}
+let lastHover = null;
+on(document, "mouseover", e => { const b = e.target.closest?.("[data-s]"); if (b && b !== lastHover) { lastHover = b; sfx.hover(); } else if (!b) lastHover = null; });
+on(window, "pointerdown", () => ctx.resume(), true);
+on(window, "offline", () => add("📴 You went offline.", false));
+on(window, "online", () => add("🌐 Back online.", false));
+on(window, "keydown", e => {
+  if (introOn) return;
+  if (e.code === "ShiftRight") { e.preventDefault(); ctx.resume(); toggleUI(); return; }
+  if (e.key === "Escape" && picking) { stopPick(); add("Target mode cancelled.", false); return; }
+  const t = e.target; if (!shown || (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable)) || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key.toLowerCase() === "f") { e.preventDefault(); e.stopImmediatePropagation(); ctx.resume(); snap(e.shiftKey ? "ocr" : "dom"); }
+}, true);
+// live stats
+let fc = 0, fr; const tick = () => { fc++; fr = requestAnimationFrame(tick); }; tick();
+const si1 = setInterval(() => { stClock.textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); stFps.textContent = fc; fc = 0; }, 1000);
+const si2 = setInterval(() => { if (shown && navigator.onLine) updPing(); }, 30000);
+
+// ================= CINEMATIC INTRO (default 8 min) =================
+function intro(mode = "main") {
+  return new Promise(resolve => {
+    const A = "192,132,252", cred = mode === "credits", gateOn = mode === "main";
+    const SCN = [["WARP", 1.4], ["LUNAR", 1.4], ["FLIGHT", 1.5], ["STRIKE", 1.2], ["FREEFALL", 1.5], ["IMPACT", 1.4], ["REBIRTH", 2.6], ["CREDITS", 0], ["FINAL", 0]];
+    if (cred) SCN.forEach(x => x[1] = x[0] === "CREDITS" ? 32 : 0);
+    let acc = 0; const ST = SCN.map(([n, w]) => { const x = { n, a: acc, d: w }; acc += w; x.b = x.a + x.d; return x; }); const D = acc;
+    let gateEl = null, unlocked = !gateOn;
+    const CAP = ["Leaving the atmosphere…", "Approaching the Moon", "Flight KU-001 · cruising · all systems nominal", "Unidentified energy signature", "Mayday. Mayday. Mayday.", "Impact.", "From the ashes", "", ""];
+    const ov = el("div", "position:fixed;inset:0;z-index:2147483647;background:#000;cursor:pointer"); ov.id = "khi-intro";
+    const cv = el("canvas", "position:absolute;inset:0;width:100%;height:100%"); ov.append(cv); document.body.append(ov);
+    const g = cv.getContext("2d"); let W = cv.width = innerWidth, H = cv.height = innerHeight;
+    // camera springs (underdamped = floaty camera physics)
+    const spr = (p = 0, k = 8, d = 4) => ({ p, v: 0, t: p, k, d }), stp = (s, dt) => { s.v += (s.t - s.p) * s.k * dt; s.v *= Math.exp(-s.d * dt); s.p += s.v * dt; };
+    const cx = spr(0, 6, 3), cy = spr(0, 6, 3), cz = spr(1, 5, 3.5), cr = spr(0, 12, 3);
+    let trauma = 0, fl = 0, tsV = 1, cur = -1, raf, t0, last, over = false, lastBeep = -1, hitDone = false, crashed = false, y4 = 0, stopPad = () => {}, started = false;
+    const GY = 12000, terr = x => 28 * Math.sin(x * .004) + 16 * Math.sin(x * .013 + 2) + 8 * Math.sin(x * .041), gy = x => GY + terr(x);
+    const P = { x: 0, y: 0, vx: 900, vy: 0, rot: 0, vr: 1.6, mode: "cruise" };
+    const mixc = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t)), rgb = c => `rgb(${c[0]},${c[1]},${c[2]})`;
+    const PT = [], RG = [];
+    const spawn = o => PT.push(Object.assign({ t: "glow", x: 0, y: 0, vx: 0, vy: 0, g: 0, rot: 0, vr: 0, drag: 0, grow: 0, sz: 4, c: "233,213,255" }, o, { max: o.life }));
+    const CO = ["255,255,255", "233,213,255", "192,132,252", "139,92,246", "217,70,239"];
+    const glow = (x, y, r, c, a) => { const gr = g.createRadialGradient(x, y, 0, x, y, r); gr.addColorStop(0, `rgba(${c},1)`); gr.addColorStop(1, `rgba(${c},0)`); g.save(); g.globalCompositeOperation = "lighter"; g.globalAlpha = clamp(a, 0, 1); g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); g.restore(); };
+    function boomAt(x, y, pw) {
+      for (let i = 0; i < 130 * pw; i++) { const a = rnd(0, 6.283), sp = rnd(60, 950) * pw; spawn({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: rnd(.8, 2.2), sz: rnd(20, 70) * pw, c: pick(CO), drag: 1.4, grow: 1.6 }); }
+      for (let i = 0; i < 50 * pw; i++) { const a = rnd(0, 6.283), sp = rnd(30, 300); spawn({ t: "smoke", x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 40, life: rnd(2, 5), sz: rnd(40, 120), drag: .6, grow: 2 }); }
+      for (let i = 0; i < 34; i++) { const a = rnd(0, 6.283), sp = rnd(200, 1100) * pw; spawn({ t: "shard", x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 200, g: 600, life: rnd(2, 4.5), sz: rnd(6, 20), vr: rnd(-9, 9), drag: .15 }); }
+      RG.push({ x, y, r: 0, v: 1800 * pw, life: 1.8, max: 1.8 }); trauma = 1; fl = 1;
+    }
+    function hit() { hitDone = true; P.mode = "fall"; boomAt(P.x, P.y, 1.3); sfx.boom(); sfx.shutter(); cr.v += rnd(-4, 4); }
+    function crash() { if (crashed) return; crashed = true; P.mode = "crashed"; const x = P.x, y = gy(x) - 10; P.y = y; boomAt(x, y, 2.4); sfx.boom(); setTimeout(sfx.boom, 350); }
+    function enter(si, s) {
+      if (si === 0) sfx.riser(Math.min(20, s.d * .6));
+      if (si === 1) sfx.whoosh(3);
+      if (si === 2) sfx.chime();
+      if (si === 4) { y4 = P.y; sfx.riser(Math.min(20, s.d * .8)); }
+      if (si === 5) crash();
+      if (si === 6) { sfx.whoosh(2); sfx.chime(); }
+      if (si === 7) sfx.chime();
+      if (si === 8) { sfx.boom(); sfx.chime(); }
+    }
+    // ---- scene content
+    const WZ = Array.from({ length: 300 }, () => ({ x: rnd(-1, 1), y: rnd(-1, 1), z: Math.random() }));
+    const STR = Array.from({ length: 420 }, () => ({ x: Math.random(), y: Math.random(), z: Math.random() * .9 + .1, tw: Math.random() * 6 }));
+    const CL = Array.from({ length: 44 }, () => ({ x: Math.random(), y: Math.random(), s: rnd(.7, 2), f: rnd(.25, .95) }));
+    const CR = Array.from({ length: 16 }, () => ({ a: rnd(0, 6.28), r: Math.sqrt(Math.random()) * .8, s: rnd(.04, .14) }));
+    const SKY = [[[2, 0, 10], [5, 1, 20], [8, 2, 30]], [[5, 1, 18], [20, 6, 50], [45, 15, 95]], [[11, 2, 32], [59, 15, 122], [124, 58, 237]], [[9, 2, 28], [48, 12, 100], [100, 45, 200]], null, [[8, 1, 20], [35, 8, 70], [90, 30, 160]], [[12, 2, 46], [91, 33, 182], [192, 132, 252]]];
+    const skyFor = (si, p) => si === 4 ? SKY[3].map((c, i) => mixc(c, [[40, 10, 90], [110, 50, 200], [220, 180, 255]][i], p)) : si === 6 ? SKY[5].map((c, i) => mixc(c, SKY[6][i], p)) : si >= 7 ? SKY[6] : SKY[si];
+    function warp(p, dt) {
+      const spd = (.05 * Math.pow(1 - p, 2) + .0025) * dt * 60, x0 = W / 2, y0 = H / 2, k = Math.max(x0, y0) * .25;
+      g.strokeStyle = `rgb(${A})`; g.lineCap = "round";
+      for (const s of WZ) { const pz = s.z; s.z -= spd; if (s.z <= .01) { s.x = rnd(-1, 1); s.y = rnd(-1, 1); s.z = 1; continue; } g.globalAlpha = Math.min(1, (1 - s.z) * 1.4); g.lineWidth = Math.max(.6, (1 - s.z) * 2.4); g.beginPath(); g.moveTo(x0 + s.x / pz * k, y0 + s.y / pz * k); g.lineTo(x0 + s.x / s.z * k, y0 + s.y / s.z * k); g.stroke(); }
+      g.globalAlpha = 1;
+    }
+    function stars(t) { for (const s of STR) { const x = wrap(s.x * W - cx.p * s.z * .03, W), y = wrap(s.y * H - cy.p * s.z * .03, H); g.globalAlpha = (.35 + .65 * Math.abs(Math.sin(t * s.z * 2 + s.tw))) * Math.min(1, .4 + s.z); g.fillStyle = s.z > .8 ? "#f5f0ff" : "#c4b5fd"; g.fillRect(x, y, s.z * 1.8, s.z * 1.8); } g.globalAlpha = 1; }
+    function moon(x, y, r, a) {
+      g.save(); g.globalAlpha = a; glow(x, y, r * 1.8, "167,139,250", .35 * a);
+      g.beginPath(); g.arc(x, y, r, 0, 7); g.clip();
+      const gr = g.createRadialGradient(x - r * .35, y - r * .35, r * .1, x, y, r); gr.addColorStop(0, "#f5f0ff"); gr.addColorStop(.55, "#b79bf5"); gr.addColorStop(1, "#3b1a78"); g.fillStyle = gr; g.fillRect(x - r, y - r, 2 * r, 2 * r);
+      CR.forEach(c => { const X = x + Math.cos(c.a) * c.r * r, Y = y + Math.sin(c.a) * c.r * r; g.fillStyle = "rgba(50,20,110,.28)"; g.beginPath(); g.arc(X, Y, c.s * r, 0, 7); g.fill(); g.strokeStyle = "rgba(245,240,255,.18)"; g.lineWidth = Math.max(1, r * .01); g.stroke(); });
+      const sh = g.createLinearGradient(x - r, y, x + r, y); sh.addColorStop(0, "rgba(5,1,16,0)"); sh.addColorStop(.6, "rgba(5,1,16,.1)"); sh.addColorStop(1, "rgba(5,1,16,.75)"); g.fillStyle = sh; g.fillRect(x - r, y - r, 2 * r, 2 * r);
+      g.restore();
+    }
+    function aurora(t, k) { g.save(); g.globalCompositeOperation = "lighter"; for (let i = 0; i < 4; i++) { const y0 = H * (.18 + i * .09); g.strokeStyle = `rgba(${i % 2 ? "192,132,252" : "139,92,246"},${.07 * k})`; g.lineWidth = H * .07; g.beginPath(); for (let x = 0; x <= W; x += 40) { const y = y0 + Math.sin(x * .004 + t * .35 + i * 1.3) * H * .05 + Math.sin(x * .011 - t * .5) * H * .02; if (x) g.lineTo(x, y); else g.moveTo(x, y); } g.stroke(); } g.restore(); }
+    function clouds() { const Wd = W * 2.6, Hd = H * 2.6; for (const c of CL) { const X = cx.p + wrap(c.x * Wd - cx.p * c.f, Wd) - Wd / 2, Y = cy.p + wrap(c.y * Hd - cy.p * c.f, Hd) - Hd / 2, al = .07 + .16 * c.f; for (let k = 0; k < 4; k++) glow(X + (k - 1.5) * c.s * 70, Y + (k % 2) * 14 * c.s, c.s * (90 + (k % 2) * 40), "150,110,240", al); } }
+    function ground() {
+      if (cy.p + H / cz.p * .6 < GY - 80) return;
+      const hw = W / cz.p * .9 + 200, x0 = Math.floor((cx.p - hw) / 30) * 30, x1 = cx.p + hw;
+      g.beginPath(); g.moveTo(x0, GY + H * 3); for (let x = x0; x <= x1; x += 30) g.lineTo(x, gy(x)); g.lineTo(x1, GY + H * 3); g.closePath();
+      const gg = g.createLinearGradient(0, GY - 60, 0, GY + 400); gg.addColorStop(0, "#1a0a3a"); gg.addColorStop(1, "#05010f"); g.fillStyle = gg; g.fill();
+      g.strokeStyle = "#c084fc"; g.lineWidth = 3; g.shadowColor = "#c084fc"; g.shadowBlur = 18; g.beginPath(); for (let x = x0; x <= x1; x += 30) { if (x === x0) g.moveTo(x, gy(x)); else g.lineTo(x, gy(x)); } g.stroke(); g.shadowBlur = 0;
+    }
+    function plane(x, y, rot, sc) {
+      g.save(); g.translate(x, y); g.rotate(rot); g.scale(sc, sc); g.shadowColor = "#c084fc"; g.shadowBlur = 24; g.fillStyle = "#1a0b3a"; g.strokeStyle = "#e9d5ff"; g.lineWidth = 2.5;
+      g.beginPath(); g.moveTo(130, 0); g.quadraticCurveTo(120, -18, 70, -20); g.lineTo(-100, -16); g.lineTo(-120, -8); g.lineTo(-120, 8); g.lineTo(-100, 14); g.lineTo(70, 18); g.quadraticCurveTo(120, 16, 130, 0); g.closePath(); g.fill(); g.stroke();
+      g.beginPath(); g.moveTo(-90, -16); g.lineTo(-125, -62); g.lineTo(-100, -62); g.lineTo(-60, -17); g.closePath(); g.fill(); g.stroke();
+      g.beginPath(); g.moveTo(20, 10); g.lineTo(-40, 78); g.lineTo(-62, 78); g.lineTo(-30, 10); g.closePath(); g.fill(); g.stroke();
+      g.beginPath(); g.ellipse(-8, 48, 18, 8, 0, 0, 7); g.fill(); g.stroke();
+      g.shadowBlur = 0; g.fillStyle = "#f5f0ff"; for (let i = 0; i < 12; i++) g.fillRect(-70 + i * 11, -9, 5, 5);
+      g.restore();
+    }
+    function worldFX(si, p) {
+      if (si === 3 && p > .3 && p < .45) {
+        const q = (p - .3) / .15, e = q * q, sx = P.x + W * .9, sy = P.y - H * 1.1, bx = lerp(sx, P.x, e), by = lerp(sy, P.y, e), e2 = Math.max(0, e - .22), tx = lerp(sx, P.x, e2), ty = lerp(sy, P.y, e2);
+        g.strokeStyle = "#f5f0ff"; g.lineWidth = 5; g.shadowColor = "#c084fc"; g.shadowBlur = 30; g.beginPath(); g.moveTo(tx, ty); g.lineTo(bx, by); g.stroke(); g.shadowBlur = 0; glow(bx, by, 90, "216,180,254", 1);
+      }
+      if (si >= 2 && P.mode !== "crashed") plane(P.x, P.y, P.rot, H / 650);
+      for (const q of PT) if (q.t === "smoke") { const l = Math.max(0, q.life / q.max); g.fillStyle = `rgba(40,18,80,${l * .35})`; g.beginPath(); g.arc(q.x, q.y, q.sz * (1 + (1 - l) * q.grow), 0, 7); g.fill(); }
+      for (const q of PT) {
+        const l = Math.max(0, q.life / q.max);
+        if (q.t === "glow") glow(q.x, q.y, q.sz * (1 + (1 - l) * q.grow), q.c, l);
+        else if (q.t === "shard") { g.save(); g.translate(q.x, q.y); g.rotate(q.rot); g.strokeStyle = `rgba(233,213,255,${Math.min(1, l * 2)})`; g.fillStyle = "rgba(26,11,58,.9)"; g.lineWidth = 2; g.beginPath(); g.moveTo(-q.sz, -q.sz * .3); g.lineTo(q.sz, 0); g.lineTo(-q.sz * .2, q.sz * .5); g.closePath(); g.fill(); g.stroke(); g.restore(); }
+      }
+      for (const r of RG) { const l = r.life / r.max; g.strokeStyle = `rgba(233,213,255,${l})`; g.lineWidth = 14 * l + 2; g.beginPath(); g.arc(r.x, r.y, r.r, 0, 7); g.stroke(); }
+    }
+    function title(str, y, size, reveal, al = 1) {
+      g.save(); g.globalAlpha = al; g.font = `900 ${size}px 'Trebuchet MS',Verdana,sans-serif`; try { g.letterSpacing = (size * .08) + "px"; } catch {}
+      g.textBaseline = "middle"; g.textAlign = "left";
+      const w = g.measureText(str).width, x = W / 2 - w / 2, sh = str.slice(0, Math.floor(str.length * reveal));
+      g.globalCompositeOperation = "lighter"; g.fillStyle = "rgba(80,200,255,.55)"; g.fillText(sh, x - 3, y); g.fillStyle = "rgba(255,70,220,.55)"; g.fillText(sh, x + 3, y); g.globalCompositeOperation = "source-over";
+      g.shadowColor = "#c084fc"; g.shadowBlur = size * .5; g.fillStyle = "#f5f0ff"; g.fillText(sh, x, y); g.restore();
+    }
+    const NAMES = ["Major", "Kaiden", "Aydrien", "Daniel", "Krishan", "Christan", "Christopher", "Kevin", "Jacob", "Bryant"];
+    const CRED = [["KHI'S UTILITY'S", .09, "t"], ["", .03], ["CREATED BY", .022, "h"], ["@InAInstant", .055, "b"], ["", .05], ["THE CREW", .022, "h"], ...NAMES.map(n => ["Wsp Luh " + n, .036, "n"]), ["", .06], ["THANK YOU FOR WATCHING", .024, "h"]];
+    function credits(p) {
+      const bh = H * .09; let tot = 0; const L = CRED.map(([t, s, k]) => { const o = { t, s: s * H, k, y: tot }; tot += o.s * (k ? 1.9 : 1); return o; });
+      const off = H - p * (tot + H);
+      g.textAlign = "center"; g.textBaseline = "middle";
+      for (const l of L) {
+        if (!l.t) continue; const y = off + l.y, a = clamp(Math.min(y - bh * 1.2, H - bh * 1.2 - y) / (H * .12), 0, 1); if (a <= 0) continue;
+        g.globalAlpha = a; g.font = `${l.k === "h" ? 600 : 900} ${l.s}px 'Trebuchet MS',Verdana,sans-serif`; try { g.letterSpacing = (l.k === "h" ? l.s * .35 : l.s * .06) + "px"; } catch {}
+        g.fillStyle = l.k === "h" ? "#a78bfa" : "#f5f0ff"; g.shadowColor = "#c084fc"; g.shadowBlur = l.k === "t" || l.k === "b" ? l.s * .6 : 0; g.fillText(l.t, W / 2, y);
+      }
+      g.globalAlpha = 1; g.shadowBlur = 0;
+    }
+    function hud(si, p, t) {
+      const bh = H * .09; g.fillStyle = "#000"; g.fillRect(0, 0, W, bh); g.fillRect(0, H - bh, W, bh);
+      const vg = g.createRadialGradient(W / 2, H / 2, H * .35, W / 2, H / 2, H * .9); vg.addColorStop(0, "rgba(0,0,0,0)"); vg.addColorStop(1, "rgba(0,0,0,.55)"); g.fillStyle = vg; g.fillRect(0, bh, W, H - 2 * bh);
+      g.font = "700 13px monospace"; g.textBaseline = "middle"; g.textAlign = "left"; g.fillStyle = `rgb(${A})`;
+      if (Math.floor(t * 1.6) % 2 === 0) { g.beginPath(); g.arc(W * .04, bh / 2, 5, 0, 7); g.fill(); } g.fillText("REC", W * .04 + 14, bh / 2);
+      const T = Math.floor(t), fr = Math.floor((t % 1) * 24); g.textAlign = "right"; g.fillText(`${String(Math.floor(T / 60)).padStart(2, "0")}:${String(T % 60).padStart(2, "0")}:${String(fr).padStart(2, "0")}`, W * .96, H - bh / 2);
+      g.textAlign = "left"; g.fillText(`SC ${si + 1}/9 · ${ST[si].n}`, W * .04, H - bh / 2); g.fillRect(0, H - 3, W * clamp(t / D, 0, 1), 3);
+      g.textAlign = "center"; g.fillStyle = "#8c7cb5"; g.font = "12px 'Trebuchet MS',sans-serif"; g.fillText(gateEl ? "" : gateOn ? "Click or press Esc to jump to the passcode" : "Click or press Esc to skip", W / 2, H - bh / 2);
+      if (CAP[si]) { g.font = `600 ${Math.round(H * .026)}px 'Trebuchet MS',sans-serif`; g.globalAlpha = clamp(Math.min(p * 6, (1 - p) * 6), 0, 1); g.fillStyle = "#f5f0ff"; g.fillText(CAP[si], W / 2, H - bh - H * .04); g.globalAlpha = 1; }
+      if (si === 3 && p > .2 && p < .45) { const b = Math.floor(t * 3); if (b !== lastBeep) { lastBeep = b; sfx.ping(); } if (b % 2 === 0) { g.fillStyle = "#ff7aa8"; g.font = `800 ${Math.round(H * .03)}px monospace`; g.fillText("⚠ PROXIMITY ALERT", W / 2, bh + H * .05); } }
+      if (fl > 0) { g.fillStyle = `rgba(245,240,255,${fl})`; g.fillRect(0, 0, W, H); }
+    }
+    function update(si, p, t, dt, pdt) {
+      if (si >= 2 && P.mode === "cruise") { P.x += P.vx * dt; P.y = Math.sin(t * .8) * 14; P.rot = Math.sin(t * .5) * .035; }
+      if (si === 3 && p >= .45 && !hitDone) hit();
+      if (P.mode === "fall") {
+        if (si <= 3) { P.x += P.vx * pdt; P.vy += 300 * pdt; P.y += P.vy * pdt; P.rot += P.vr * pdt; }
+        else { P.y = y4 + (GY - y4) * Math.pow(clamp(p, 0, 1), 2.2); P.x += P.vx * dt; P.vx *= Math.exp(-.2 * dt); P.rot += P.vr * dt; }
+        for (let i = 0; i < 3; i++) if (Math.random() < pdt * 70) spawn({ x: P.x + rnd(-60, 40), y: P.y + rnd(-10, 20), vx: rnd(-80, 20) - P.vx * .2, vy: rnd(-60, 60), life: rnd(.5, 1.2), sz: rnd(20, 48), c: pick(CO), grow: 1.2 });
+        if (Math.random() < pdt * 40) spawn({ t: "smoke", x: P.x - 80, y: P.y, vx: -P.vx * .1, vy: rnd(-30, 30), life: rnd(2, 4), sz: rnd(40, 80), grow: 2 });
+      }
+      if (crashed) {
+        if (Math.random() < pdt * 50) spawn({ x: P.x + rnd(-90, 90), y: P.y, vx: rnd(-20, 20), vy: rnd(-160, -60), life: rnd(.8, 1.8), sz: rnd(25, 60), c: pick(["233,213,255", "192,132,252", "139,92,246"]), grow: .8 });
+        if (si >= 6 && Math.random() < dt * 30) spawn({ x: P.x + rnd(-600, 600), y: P.y + rnd(-40, 40), vx: rnd(-15, 15), vy: rnd(-140, -40), life: rnd(4, 9), sz: rnd(3, 8), c: "245,240,255" });
+      }
+      if (si <= 1) { cx.t = 0; cy.t = 0; cz.t = 1 + p * .25; cr.t = Math.sin(t * .25) * .04; }
+      else if (si === 2) { cx.t = P.x + W * .16; cy.t = P.y; cz.t = 1 + p * .18; cr.t = Math.sin(t * .35) * .035 + P.rot; }
+      else if (si === 3) { const c = P.mode === "cruise"; cx.t = P.x + (c ? W * .12 : 0); cy.t = P.y; cz.t = c ? 1.18 + p * .3 : 1.45; cr.t = c ? .02 : P.rot * .15; }
+      else if (si === 4) { cx.t = P.x; cy.t = P.y + H * .12; cz.t = 1.2 + p * .5; cr.t = Math.sin(t * 1.3) * .06 + Math.sin(t * .4) * .04; trauma = Math.max(trauma, .15 + p * .5); }
+      else if (si === 5) { cx.t = P.x; cy.t = GY - H * .22; cz.t = 1.5 - p * .7; cr.t = -.08 + p * .12; }
+      else if (si === 6) { cx.t = P.x; cy.t = GY - H * .22 - p * H * 2.4; cz.t = .8 - p * .1; cr.t = 0; }
+      else { cx.t = P.x; cy.t = GY - H * 2.7; cz.t = .7; cr.t = 0; }
+      [cx, cy, cz, cr].forEach(s => stp(s, dt));
+      trauma = Math.max(0, trauma - dt * .5); fl = Math.max(0, fl - dt * 1.6);
+      for (const q of PT) { q.life -= pdt; q.vy += q.g * pdt; q.vx *= Math.max(0, 1 - q.drag * pdt); q.vy *= Math.max(0, 1 - q.drag * pdt); q.x += q.vx * pdt; q.y += q.vy * pdt; q.rot += q.vr * pdt; }
+      for (let i = PT.length - 1; i >= 0; i--) if (PT[i].life <= 0) PT.splice(i, 1);
+      if (PT.length > 1400) PT.splice(0, PT.length - 1400);
+      for (const r of RG) { r.r += r.v * pdt; r.life -= pdt; } for (let i = RG.length - 1; i >= 0; i--) if (RG[i].life <= 0) RG.splice(i, 1);
+    }
+    function draw(si, p, t, dt) {
+      const sk = skyFor(si, p), gr = g.createLinearGradient(0, 0, 0, H); gr.addColorStop(0, rgb(sk[0])); gr.addColorStop(.6, rgb(sk[1])); gr.addColorStop(1, rgb(sk[2])); g.fillStyle = gr; g.fillRect(0, 0, W, H);
+      if (si === 0) warp(p, dt); else stars(t);
+      if (si >= 1 && si <= 5) { if (si === 1) { const e = p * p * (3 - 2 * p); moon(lerp(W * .68, W * .5, e), lerp(H * .38, H * .62, e), lerp(H * .05, H * .6, e), 1); } else moon(W * .78 - cx.p * .004, H * .24 - cy.p * .004, H * .26, si === 5 ? .6 : 1); }
+      if (si >= 6) aurora(t, si === 6 ? p : 1);
+      const sh = trauma * trauma, amp = sh * H * .05, shx = Math.sin(t * 53) * Math.cos(t * 29) * amp, shy = Math.sin(t * 41 + 1) * Math.cos(t * 37) * amp, shr = Math.sin(t * 61) * sh * .05;
+      g.save(); g.translate(W / 2, H / 2); g.rotate(cr.p + shr); g.scale(cz.p, cz.p); g.translate(-cx.p - shx, -cy.p - shy);
+      if (si >= 2 && si <= 6) clouds(); if (si >= 4) ground(); worldFX(si, p);
+      g.restore();
+      if (si === 4) { g.lineWidth = 2; for (let i = 0; i < 46; i++) { const x = ((i * .6180339) % 1) * W, y = wrap(i * 311 - t * 2200 * (.5 + (i % 5) * .2), H + 400) - 200, len = 120 + (i % 7) * 40; g.strokeStyle = `rgba(233,213,255,${.15 * (p + .3)})`; g.beginPath(); g.moveTo(x, y); g.lineTo(x, y - len); g.stroke(); } }
+      if (si === 0) { g.globalAlpha = Math.sin(Math.PI * clamp((p - .2) / .7, 0, 1)); g.fillStyle = "#e9d5ff"; g.textAlign = "center"; g.textBaseline = "middle"; g.font = `700 ${Math.round(H * .028)}px 'Trebuchet MS',sans-serif`; try { g.letterSpacing = H * .01 + "px"; } catch {} g.fillText("A KHI'S UTILITY'S PRODUCTION", W / 2, H / 2); g.globalAlpha = 1; }
+      if (si === 6) { title("KHI'S UTILITY'S", H * .45, Math.min(W * .075, H * .14), clamp((p - .25) / .5, 0, 1)); g.save(); g.globalAlpha = clamp((p - .8) / .2, 0, 1); g.fillStyle = "#c4b5fd"; g.textAlign = "center"; g.textBaseline = "middle"; g.font = `600 ${Math.round(H * .03)}px 'Trebuchet MS',sans-serif`; g.fillText("One key. Every answer.", W / 2, H * .55); g.restore(); }
+      if (si === 7) credits(p);
+      if (si === 8) { title("KHI'S UTILITY'S", H * .45, Math.min(W * .075, H * .14), 1); g.save(); g.globalAlpha = .5 + .5 * Math.sin(t * 4); g.fillStyle = "#c4b5fd"; g.textAlign = "center"; g.font = `600 ${Math.round(H * .026)}px 'Trebuchet MS',sans-serif`; g.fillText("Click anywhere to continue", W / 2, H * .56); g.restore(); }
+      hud(si, p, t);
+    }
+    const frame = now => {
+      if (over) return;
+      if (cv.width !== innerWidth || cv.height !== innerHeight) { W = cv.width = innerWidth; H = cv.height = innerHeight; }
+      const t = (now - t0) / 1000, dt = Math.min(.05, (now - last) / 1000); last = now;
+      let si = ST.findIndex(x => t < x.b), p;
+      if (si < 0) { if (gateOn && !unlocked) { si = 6; p = 1; } else return end(false); } else p = (t - ST[si].a) / ST[si].d;
+      if (si !== cur) { cur = si; enter(si, ST[si]); }
+      if (gateOn && !gateEl && si === 6 && p > .55) showGate();
+      const tsT = (si === 3 && p > .45 && p < .75) || (si === 5 && p > .02 && p < .35) ? .25 : 1; tsV += (tsT - tsV) * Math.min(1, dt * 5);
+      update(si, p, t, dt, dt * tsV); draw(si, p, t, dt);
+      raf = requestAnimationFrame(frame);
+    };
+    const jump = () => { if (!gateOn || gateEl) return; const tgt = ST[6].a + ST[6].d * .56; if ((performance.now() - t0) / 1000 < tgt) t0 = performance.now() - tgt * 1000; };
+    const kd = e => { if (gateEl) return; if (["Escape", "Enter", " "].includes(e.key)) { e.preventDefault(); e.stopPropagation(); gateOn ? jump() : end(true); } };
+    function showGate() {
+      window.removeEventListener("keydown", kd, true);
+      gateEl = el("form", "position:absolute;left:0;right:0;top:63%;z-index:5;display:flex;flex-direction:column;align-items:center;gap:10px;cursor:default");
+      const i = el("input", "width:min(360px,80vw);text-align:center;letter-spacing:.2em;font:700 20px monospace;padding:12px;border-radius:12px;border:1px solid #6d28d9;background:rgba(20,8,44,.82);color:#f5f0ff;outline:none;box-shadow:0 0 30px rgba(192,132,252,.3)");
+      i.placeholder = "0000-0000-0000-0000"; i.maxLength = 19; i.autocomplete = "off";
+      ["keydown", "keyup", "keypress"].forEach(ev => i.addEventListener(ev, e => e.stopPropagation()));
+      const msg = el("div", "height:18px;font:13px 'Trebuchet MS',sans-serif;color:#ff7aa8");
+      const b = el("button", "padding:10px 34px;border:0;border-radius:10px;background:linear-gradient(90deg,#7c3aed,#c084fc);color:#12062a;font:800 14px 'Trebuchet MS';cursor:pointer;letter-spacing:.1em", "UNLOCK"); b.type = "submit";
+      i.oninput = () => { const d = i.value.replace(/\D/g, "").slice(0, 16); i.value = (d.match(/.{1,4}/g) || []).join("-"); };
+      gateEl.append(el("div", "font:600 13px 'Trebuchet MS',sans-serif;letter-spacing:.3em;color:#a78bfa", "ENTER ACCESS KEY"), i, b, msg);
+      gateEl.onsubmit = e => {
+        e.preventDefault(); ctx.resume();
+        if (i.value.replace(/\D/g, "") === KEY) { unlocked = true; sfx.chime(); end(false); }
+        else { sfx.err(); msg.textContent = "Invalid key."; i.value = ""; i.animate([{ transform: "translateX(-10px)" }, { transform: "translateX(10px)" }, { transform: "translateX(-6px)" }, { transform: "none" }], { duration: 300 }); }
+      };
+      ov.append(gateEl); sfx.ping(); setTimeout(() => i.focus(), 60);
+    }
+    const end = skip => {
+      if (over) return; over = true; cancelAnimationFrame(raf); window.removeEventListener("keydown", kd, true); stopPad();
+      if (skip) { master.gain.cancelScheduledValues(ctx.currentTime); master.gain.setTargetAtTime(0, ctx.currentTime, .03); setTimeout(() => master.gain.setTargetAtTime(mem.vol, ctx.currentTime, .05), 700); }
+      ov.animate([{ opacity: 1 }, { opacity: 0 }], { duration: skip ? 300 : 600, fill: "forwards" }).onfinish = () => { ov.remove(); resolve(); };
+    };
+    const begin = () => { started = true; t0 = performance.now(); last = t0; stopPad = pad(); window.addEventListener("keydown", kd, true); raf = requestAnimationFrame(frame); };
+    ov.addEventListener("click", () => { if (!started || gateEl) return; gateOn ? jump() : end(true); });
+    if (ctx.state === "running") begin();
+    else {
+      const gt = el("div", "position:absolute;inset:0;z-index:6;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;color:#c4b5fd;font-family:'Trebuchet MS',sans-serif");
+      gt.append(el("div", "font-size:13px;letter-spacing:.3em;color:#8c7cb5", "KHI'S UTILITY'S"), el("div", "font-size:22px;font-weight:700", "Click to start"));
+      gt.animate([{ opacity: .5 }, { opacity: 1 }], { duration: 900, iterations: Infinity, direction: "alternate" }); ov.append(gt);
+      gt.addEventListener("click", e => { e.stopPropagation(); ctx.resume().then(() => { gt.remove(); begin(); }); });
+    }
+  });
+}
+
+// ================= BOOT =================
+window.__khiOff = () => {
+  offs.forEach(f => f()); stopPick(); clearInterval(si1); clearInterval(si2); cancelAnimationFrame(fr);
+  if (mx) { clearInterval(mx.i); mx.c.remove(); }
+  root.remove(); ["khi-intro", "khi-gate", "khi-outline"].forEach(i => document.getElementById(i)?.remove());
+  document.documentElement.style.filter = ""; document.designMode = "off";
+  try { speechSynthesis.cancel(); ctx.close(); } catch {}
+  delete window.__khiOff;
+};
+window.ai = send; window.scan = () => snap("dom");
+(async () => {
+  introOn = true; await intro("main"); introOn = false;
+  updStats(); updPing(); showCat("Home"); toggleUI();
+  add(`Welcome to Khi's Utility's${mem.name ? ", " + mem.name : ""}.\n\nPress F to scan the screen. Pick a category on the left, or just ask me anything.\nRightShift hides me · drag the title bar to move me · type help for all ${Object.keys(C).length} commands.`, false);
+})();
+})();
